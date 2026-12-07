@@ -1,3 +1,4 @@
+import { emailNotificationGroups } from '../../shared/types/emailNotifications';
 import express, { Router } from 'express';
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -18,6 +19,128 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
   router.use('/admin/accounts', (_req, res, next) => {
     if (!res.locals.user.isSuperAdmin) { next(new RequestError(403, 'Administrator required.')); return; }
     next();
+  });
+  router.get('/admin/organization', async (_req, res, next) => {
+    try {
+      if (!res.locals.user.isSuperAdmin) throw new RequestError(403, 'Super admin required.');
+      const query = async (sql: string) => 'prepare' in db ? db.prepare(sql).all() : (await db.execute(sql)).rows;
+      const [departments, companyManagers, reporting, memberships] = await Promise.all([
+        query('SELECT id, company_id AS companyId, name, head_id AS headId FROM organization_departments ORDER BY company_id, name'),
+        query('SELECT company_id AS companyId, manager_id AS managerId FROM organization_company_managers'),
+        query('SELECT employee_id AS employeeId, manager_id AS managerId FROM organization_reporting'),
+        query('SELECT department_id AS departmentId, employee_id AS employeeId FROM organization_memberships'),
+      ]);
+      res.json({ departments, companyManagers, reporting, memberships });
+    } catch (error) { next(error); }
+  });
+
+  router.put('/admin/organization/:kind', async (req, res, next) => {
+    try {
+      const id = (value: unknown) => {
+        const result = text(value, 150).trim();
+        if (!result) throw new RequestError(400, 'Choose a valid account or department.');
+        return result;
+      };
+      const company = (value: unknown) => {
+        if (typeof value !== 'string' || !companies.includes(value)) throw new RequestError(400, 'Choose a company.');
+        return value;
+      };
+      const input = req.body;
+      let sql: string;
+      let args: (string | null)[];
+      let requiresChange = false;
+      switch (req.params.kind) {
+        case 'department': {
+          fields(input, ['id', 'companyId', 'name', 'headId']);
+          const name = text(input.name, 100).trim();
+          if (!name) throw new RequestError(400, 'Enter a department name.');
+          sql = `INSERT INTO organization_departments (id, company_id, name, head_id) VALUES (?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name=excluded.name, head_id=excluded.head_id
+            WHERE organization_departments.company_id=excluded.company_id`;
+          args = [id(input.id), company(input.companyId), name, input.headId === null ? null : id(input.headId)];
+          requiresChange = true;
+          break;
+        }
+        case 'company-manager':
+          fields(input, ['companyId', 'managerId']);
+          sql = input.managerId === null ? 'DELETE FROM organization_company_managers WHERE company_id=?'
+            : `INSERT INTO organization_company_managers VALUES (?, ?)
+               ON CONFLICT(company_id) DO UPDATE SET manager_id=excluded.manager_id`;
+          args = input.managerId === null ? [company(input.companyId)] : [company(input.companyId), id(input.managerId)];
+          break;
+        case 'reporting': {
+          fields(input, ['employeeId', 'managerId']);
+          const employee = id(input.employeeId);
+          if (input.managerId === null) {
+            sql = 'DELETE FROM organization_reporting WHERE employee_id=?';
+            args = [employee];
+            break;
+          }
+          const manager = id(input.managerId);
+          sql = `WITH RECURSIVE ancestors(id) AS (
+              SELECT ? UNION SELECT manager_id FROM organization_reporting JOIN ancestors ON employee_id=ancestors.id
+            )
+            INSERT INTO organization_reporting SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id=?)
+            ON CONFLICT(employee_id) DO UPDATE SET manager_id=excluded.manager_id`;
+          args = [manager, employee, manager, employee];
+          requiresChange = true;
+          break;
+        }
+        case 'membership':
+          fields(input, ['departmentId', 'employeeId', 'assigned']);
+          if (typeof input.assigned !== 'boolean') throw new RequestError(400, 'Choose whether to assign the employee.');
+          sql = input.assigned ? 'INSERT OR IGNORE INTO organization_memberships VALUES (?, ?)'
+            : 'DELETE FROM organization_memberships WHERE department_id=? AND employee_id=?';
+          args = [id(input.departmentId), id(input.employeeId)];
+          break;
+        default: throw new RequestError(404, 'Organization setting not found.');
+      }
+      const changed = 'prepare' in db ? transaction(db, () => {
+        if (!res.locals.requireCurrentUser().isSuperAdmin) throw new RequestError(403, 'Super admin required.');
+        return db.prepare(sql).run(...args).changes;
+      }) : await db.transaction(async tx => {
+        if (!(await res.locals.requireCurrentUserAsync(tx)).isSuperAdmin) throw new RequestError(403, 'Super admin required.');
+        return (await tx.execute(sql, args)).rowsAffected;
+      });
+      if (requiresChange && !Number(changed)) throw new RequestError(409, 'This change would create a reporting cycle or move an existing department.');
+      res.status(204).end();
+    } catch (error) { next(error); }
+  });
+
+  router.get('/admin/email-notifications', async (_req, res, next) => {
+    try {
+      if (!res.locals.user.isSuperAdmin) throw new RequestError(403, 'Super admin required.');
+      const query = async (sql: string) => 'prepare' in db ? db.prepare(sql).all() : (await db.execute(sql)).rows;
+      const disabled = await query('SELECT event_type FROM disabled_email_events');
+      const delivery = await query(`SELECT event_type, status, COUNT(*) AS count FROM (
+        SELECT event_type, status FROM email_outbox
+        UNION ALL SELECT event_type, status FROM account_email_outbox
+      ) GROUP BY event_type, status`);
+      res.json({
+        disabled: disabled.map(row => String(row.event_type)),
+        delivery: delivery.map(row => ({ event: String(row.event_type), status: String(row.status), count: Number(row.count) })),
+      });
+    } catch (error) { next(error); }
+  });
+  router.put('/admin/email-notifications/:event', async (req, res, next) => {
+    try {
+      const event = req.params.event;
+      fields(req.body, ['enabled']);
+      if (!Object.values(emailNotificationGroups).some(group => Object.hasOwn(group, event)) || typeof req.body.enabled !== 'boolean') {
+        throw new RequestError(400, 'Invalid notification setting.');
+      }
+      const sql = req.body.enabled ? 'DELETE FROM disabled_email_events WHERE event_type=?'
+        : 'INSERT OR IGNORE INTO disabled_email_events (event_type) VALUES (?)';
+      if ('prepare' in db) transaction(db, () => {
+        if (!res.locals.requireCurrentUser().isSuperAdmin) throw new RequestError(403, 'Super admin required.');
+        db.prepare(sql).run(event);
+      });
+      else await db.transaction(async tx => {
+        if (!(await res.locals.requireCurrentUserAsync(tx)).isSuperAdmin) throw new RequestError(403, 'Super admin required.');
+        await tx.execute(sql, [event]);
+      });
+      res.status(204).end();
+    } catch (error) { next(error); }
   });
   router.get('/admin/accounts', async (_req, res, next) => {
     try {
@@ -74,9 +197,11 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
     try {
       fields(req.body, ['name', 'email', 'isDisabled', 'role', 'notificationEmail']);
       const { name, email, isDisabled, role, notificationEmail } = req.body;
-      if (role !== undefined && !['Employee', 'Admin', 'IT', 'Finance'].includes(role)) throw new RequestError(400, 'Invalid staff role.');
+      if (role !== undefined && !['Employee', 'Admin', 'IT', 'Finance', 'Director'].includes(role)) throw new RequestError(400, 'Invalid staff role.');
       if (name === undefined && email === undefined && isDisabled === undefined && role === undefined && notificationEmail === undefined) throw new RequestError(400, 'No change requested.');
       if (isDisabled !== undefined && typeof isDisabled !== 'boolean') throw new RequestError(400, 'Invalid account status.');
+      const directorGrants = 'UPDATE account_access SET company_grants=?, form_grants=? WHERE user_id=?';
+      const directorDefaults = [JSON.stringify(companies), JSON.stringify(Object.fromEntries(companies.map(company => [company, forms])))];
       const normalizedName = name === undefined ? undefined : text(name, 150).trim();
       let previousEmail: string | undefined;
       const normalizedEmail = email === undefined ? undefined : normalizeEmail(text(email, 254));
@@ -90,9 +215,9 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
         if (!target) throw new RequestError(404, 'Account not found.');
         if (target.is_disabled === null && (email !== undefined || isDisabled !== undefined || role !== undefined || notificationEmail !== undefined)) throw new RequestError(409, 'Legacy account access requires migration.');
         if (role !== undefined && role !== target.effective_role) {
-          if (['Director', 'General Manager'].includes(String(target.effective_role))) throw new RequestError(403, 'Leadership roles cannot be changed here.');
           db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'Employee' ? 'Admin' : role, target.id!);
           db.prepare('UPDATE account_access SET role_override=? WHERE user_id=?').run(role === 'Employee' ? 'Employee' : null, target.id!);
+          if (role === 'Director') db.prepare(directorGrants).run(...directorDefaults, target.id!);
         }
         if (isDisabled === true && target.is_super_admin === 1 && target.is_disabled !== 1) {
           const active = db.prepare('SELECT count(*) AS count FROM account_access WHERE is_super_admin=1 AND is_disabled=0').get()!;
@@ -132,9 +257,9 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
         if (target.is_disabled === null && (email !== undefined || isDisabled !== undefined || role !== undefined || notificationEmail !== undefined)) throw new RequestError(409, 'Legacy account access requires migration.');
         const id = String(target.id);
         if (role !== undefined && role !== target.effective_role) {
-          if (['Director', 'General Manager'].includes(String(target.effective_role))) throw new RequestError(403, 'Leadership roles cannot be changed here.');
           await tx.execute('UPDATE users SET role=? WHERE id=?', [role === 'Employee' ? 'Admin' : role, id]);
           await tx.execute('UPDATE account_access SET role_override=? WHERE user_id=?', [role === 'Employee' ? 'Employee' : null, id]);
+          if (role === 'Director') await tx.execute(directorGrants, [...directorDefaults, id]);
         }
         if (isDisabled === true && target.is_super_admin === 1 && target.is_disabled !== 1) {
           const active = (await tx.execute('SELECT count(*) AS count FROM account_access WHERE is_super_admin=1 AND is_disabled=0')).rows[0];
@@ -203,10 +328,11 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
       if (routeRights !== undefined) {
         fields(routeRights, companyIds);
         for (const rights of Object.values(routeRights) as Record<string, unknown>[]) {
-          fields(rights, ['companyAdmin', 'signerSteps', 'processorTasks', 'submission']);
+          fields(rights, ['companyAdmin', 'allFormsFinalApprover', 'signerSteps', 'processorTasks', 'submission']);
           if (rights.companyAdmin !== undefined && typeof rights.companyAdmin !== 'boolean') throw new RequestError(400, 'Invalid company admin grant.');
           for (const [kind, scoped] of Object.entries(rights)) {
-            if (kind === 'companyAdmin') continue;
+            if (kind === 'allFormsFinalApprover' && typeof scoped !== 'boolean') throw new RequestError(400, 'Invalid final approver grant.');
+            if (kind === 'companyAdmin' || kind === 'allFormsFinalApprover') continue;
             if (kind === 'submission') {
               if (scoped === false) continue;
               fields(scoped, ['excludedForms']);
@@ -228,13 +354,30 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
       }
       const rightsSql = 'UPDATE users SET job_title=CASE WHEN ? THEN ? ELSE job_title END,route_rights=CASE WHEN ? THEN ? ELSE route_rights END WHERE id=?';
       const setGrants = 'INSERT INTO account_access (user_id,company_grants,form_grants) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET company_grants=excluded.company_grants,form_grants=excluded.form_grants';
-      const lookup = 'SELECT id,is_disabled,route_rights FROM account_profiles WHERE id=?';
+      const lookup = 'SELECT id,email,name,is_disabled,route_rights,company_grants FROM account_profiles WHERE id=?';
+      const queueAccessReady = `INSERT INTO account_email_outbox
+        (id,request_id,event_type,recipient_user_id,recipient_email,recipient_name,subject,payload_json,idempotency_key,status,next_attempt_at,created_at)
+        VALUES (lower(hex(randomblob(16))), ?, 'ACCOUNT_ACCESS_READY', ?, ?, ?, 'Your PreciSign access is ready', ?, ?, 'pending', ?, ?)
+        ON CONFLICT(idempotency_key) DO NOTHING`;
+      const accessReadyArgs = (target: Record<string, unknown>) => {
+        if (!companyIds.length || target.company_grants !== '[]') return;
+        const timestamp = now();
+        return [String(target.id), String(target.id), String(target.email), String(target.name),
+          JSON.stringify({ name: target.name, portalUrl: origin }), `precisign/account-access-ready/${target.id}`, timestamp, timestamp];
+      };
       const args = (target: Record<string, unknown>) => {
         if (target.is_disabled === 1 || (target.is_disabled === null && routeRights === undefined)) throw new RequestError(409, 'Account cannot receive grants.');
         const id = String(target.id);
         const current = typeof target.route_rights === 'string' ? JSON.parse(target.route_rights) as Record<string, unknown> : undefined;
         const rights = routeRights ?? (current && Object.fromEntries(Object.entries(current).filter(([company]) => companyIds.includes(company))));
-        return { grants: [id, JSON.stringify(companyIds), JSON.stringify(formsByCompany)],
+        const previousCompanies = typeof target.company_grants === 'string' ? JSON.parse(target.company_grants) as string[] : [];
+        const nextForms = { ...formsByCompany };
+        for (const companyId of companyIds) {
+          if (!previousCompanies.includes(companyId) && !Object.hasOwn(nextForms, companyId)) {
+            nextForms[companyId] = [...forms];
+          }
+        }
+        return { grants: [id, JSON.stringify(companyIds), JSON.stringify(nextForms)],
           rights: [Number(title !== undefined), title || null, Number(rights !== undefined), rights === undefined ? null : JSON.stringify(rights), id] };
       };
       if ('prepare' in db) transaction(db, () => {
@@ -244,6 +387,8 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
         const values = args(target);
         db.prepare(setGrants).run(...values.grants);
         db.prepare(rightsSql).run(...values.rights);
+        const notification = accessReadyArgs(target);
+        if (notification) db.prepare(queueAccessReady).run(...notification);
       });
       else await db.transaction(async tx => {
         if (!(await res.locals.requireCurrentUserAsync(tx)).isSuperAdmin) throw new RequestError(403, 'Administrator required.');
@@ -252,6 +397,8 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
         const values = args(target);
         await tx.execute(setGrants, values.grants);
         await tx.execute(rightsSql, values.rights);
+        const notification = accessReadyArgs(target);
+        if (notification) await tx.execute(queueAccessReady, notification);
       });
       res.status(204).end();
     } catch (error) { next(error); }

@@ -68,18 +68,30 @@ test('read API enforces company permissions on every list, detail and bootstrap'
     const pdfBody = JSON.stringify({ version: 1, updatedAt: 'synthetic' });
     assert.equal((await fetch(`${base}/api/requests/PEW/document-pdf`, { method: 'POST', headers: pdfHeaders, body: pdfBody })).status, 404);
     assert.equal((await fetch(`${base}/api/requests/PEW/document-pdf`, { method: 'POST', headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/json' }, body: pdfBody })).status, 401);
+    const superAdmin = await addUser({ email: 'super@example.test', name: 'Super Admin', department: 'Test', companyId: 'FSG', role: 'Admin' });
+    await run('INSERT INTO account_access (user_id, is_super_admin) VALUES (?, 1)', superAdmin);
+    const adminHeaders = { ...pdfHeaders, Cookie: `precisign_session=${await createToken(superAdmin)}` };
+    const requestAccess = (allowed: boolean, expectedRevision: number, headers = adminHeaders) =>
+      fetch(`${base}/api/requests/PEW/access`, { method: 'PUT', headers, body: JSON.stringify({ userId: unrelated, allowed, expectedRevision }) });
+    assert.equal((await requestAccess(true, 3, pdfHeaders)).status, 403);
+    assert.equal((await requestAccess(true, 3)).status, 204);
+    assert.equal((await fetch(`${base}/api/requests/PEW`, { headers: unrelatedHeaders })).status, 200);
+    assert.equal((await requestAccess(false, 3)).status, 409);
+    assert.equal((await requestAccess(false, 4)).status, 204);
+    assert.equal((await fetch(`${base}/api/requests/PEW`, { headers: unrelatedHeaders })).status, 404);
     for (const [index, entry] of cases.entries()) {
       const headers = { Cookie: `precisign_session=${await createToken(accounts[index])}` };
+      const expectedRequests = index < 2 ? entry.expected : [];
       for (const scope of ['', '?scope=PEG']) {
         const response = await fetch(`${base}/api/requests${scope}`, { headers });
         assert.equal(response.status, 200);
-        assert.deepEqual((await response.json()).map((r: any) => r.companyId).sort(), entry.expected);
+        assert.deepEqual((await response.json()).map((r: any) => r.companyId).sort(), expectedRequests);
       }
       for (const company of ['PEW','ICCL','FSG'] as CompanyId[]) {
         const detail = await fetch(`${base}/api/requests/${company}`, { headers });
-        const allowed = entry.expected.includes(company);
+        const allowed = expectedRequests.includes(company);
         assert.equal(detail.status, allowed ? 200 : 404);
-        if (allowed) assert.equal((await detail.json()).revision, 3);
+        if (allowed) assert.equal((await detail.json()).revision, company === 'PEW' ? 5 : 3);
         const scoped = await fetch(`${base}/api/requests?scope=${company}`, { headers });
         assert.equal((await scoped.json()).length, allowed ? 1 : 0);
       }

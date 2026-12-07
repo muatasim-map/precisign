@@ -49,8 +49,17 @@ export function canJoinCompanyProcessingTeam(formType: string, user: UserProfile
   return canUserAccessCompany(user, companyId) && legacy;
 }
 
+function assignedTask(request: RequestRecord, action: ProcessingAction) {
+  const taskId = {
+    itWork: 'it', payment: 'finance', adminWork: 'admin',
+    expenseSettlement: 'finance', cashPayout: 'cashier',
+    cashReceipt: '', cashReceiptWaiver: '',
+  }[action];
+  return request.processorHandoff?.find(task => task.taskId === taskId);
+}
+
 export function canRecordProcessing(request: RequestRecord, actor: UserProfile, action: ProcessingAction) {
-  if (!canUserAccessCompany(actor, request.companyId)) return false;
+  if (!canUserAccessCompany(actor, request.companyId) || request.revokedReaderIds?.includes(actor.id)) return false;
   const pending = pendingProcessing(request);
   if (action === 'cashReceiptWaiver') {
     const approver = request.approvalSteps.at(-1);
@@ -60,6 +69,8 @@ export function canRecordProcessing(request: RequestRecord, actor: UserProfile, 
   if (pending !== action) return false;
   if ((action === 'payment' || action === 'expenseSettlement') && isFinanceHeld(request)) return false;
   if (action === 'cashReceipt') return request.formData.cashVoucher?.recipientUserId === actor.id;
+  const task = assignedTask(request, action);
+  if (task) return task.userIds.includes(actor.id);
   const isAdmin = action === 'adminWork' || (action === 'cashPayout' && request.formData.cashVoucher?.source === 'Admin petty cash');
   const role = action === 'itWork' ? 'IT' : isAdmin ? 'Admin' : 'Finance';
   const eligible = action === 'cashPayout' ? hasCompanyPermission(actor, request.companyId, 'cashier', actor.role === role)
@@ -75,9 +86,12 @@ export function isFinanceHeld(request: RequestRecord) {
 export function canRecordFinanceHold(request: RequestRecord, actor: UserProfile, action: typeof financeHoldActions[number]) {
   const pending = pendingProcessing(request);
   if ((pending !== 'payment' && pending !== 'expenseSettlement') || !canUserAccessCompany(actor, request.companyId)) return false;
+  if (request.revokedReaderIds?.includes(actor.id)) return false;
   const held = isFinanceHeld(request);
   if (action === 'evidence') return held && actor.id === request.requesterId;
-  const assignedFinance = hasCompanyPermission(actor, request.companyId, 'finance', actor.role === 'Finance') && request.workflowConfig.processingUserIds?.includes(actor.id) === true;
+  const task = assignedTask(request, pending);
+  const assignedFinance = task ? task.userIds.includes(actor.id)
+    : hasCompanyPermission(actor, request.companyId, 'finance', actor.role === 'Finance') && request.workflowConfig.processingUserIds?.includes(actor.id) === true;
   return assignedFinance && (action === 'hold' ? !held : held);
 }
 

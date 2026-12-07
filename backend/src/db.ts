@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-export const schemaVersion = 17;
+export const schemaVersion = 20;
 
 function readSchemaVersion(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -200,6 +200,41 @@ function migrate(db: Pick<DatabaseSync, 'exec'>, version: number) {
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     display_department TEXT NOT NULL, photo_data_url TEXT
   );`);
+  if (version < 18) db.exec(`CREATE TABLE IF NOT EXISTS account_email_outbox (
+    id TEXT PRIMARY KEY, request_id TEXT NOT NULL, event_type TEXT NOT NULL,
+    recipient_user_id TEXT NOT NULL, recipient_email TEXT NOT NULL, recipient_name TEXT NOT NULL,
+    subject TEXT NOT NULL, payload_json TEXT NOT NULL, idempotency_key TEXT UNIQUE NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','processing','accepted','delivered','failed','failed_unconfirmed')),
+    attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5, last_error TEXT,
+    lease_token TEXT, lease_expires_at INTEGER, next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL, first_attempt_at INTEGER, last_attempt_at INTEGER,
+    accepted_at INTEGER, delivered_at INTEGER, resend_id TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_account_email_outbox_poll ON account_email_outbox(status, next_attempt_at, lease_expires_at);`);
+  if (version < 19) db.exec(`CREATE TABLE IF NOT EXISTS disabled_email_events (event_type TEXT PRIMARY KEY);`);
+  if (version < 20) db.exec(`
+    CREATE TABLE IF NOT EXISTS organization_departments (
+      id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL REFERENCES companies(id),
+      name TEXT NOT NULL COLLATE NOCASE,
+      head_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      UNIQUE(company_id, name)
+    );
+    CREATE TABLE IF NOT EXISTS organization_company_managers (
+      company_id TEXT PRIMARY KEY REFERENCES companies(id),
+      manager_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS organization_reporting (
+      employee_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      manager_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      CHECK(employee_id <> manager_id)
+    );
+    CREATE TABLE IF NOT EXISTS organization_memberships (
+      department_id TEXT NOT NULL REFERENCES organization_departments(id) ON DELETE CASCADE,
+      employee_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY(department_id, employee_id)
+    );
+  `);
   if (version < schemaVersion) db.exec(`PRAGMA user_version = ${schemaVersion};`);
 }
 

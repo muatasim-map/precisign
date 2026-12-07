@@ -6,7 +6,7 @@ export const canAdministerWorkflows = (user: UserProfile) => user.role === 'Dire
 // Configuring future routes is separate from acting on submitted requests.
 export function canConfigureSigningRoutes(user: UserProfile, companyId?: CompanyId): boolean {
   if (user.isSuperAdmin) return true;
-  const check = (id: CompanyId) => hasCompanyPermission(user, id, 'manage-routes', canAdministerWorkflows(user))
+  const check = (id: CompanyId) => hasCompanyPermission(user, id, 'manage-routes', false)
     || (user.routeRights?.[id]?.companyAdmin === true && canUserAccessCompany(user, id));
   return companyId ? check(companyId) : (['PEW', 'ICCL', 'FSG'] as const).some(check);
 }

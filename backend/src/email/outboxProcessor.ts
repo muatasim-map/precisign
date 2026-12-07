@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AsyncDatabase } from '../asyncDatabase';
 import { ResendEmailTransport } from './emailTransport';
 import { renderEmailContent } from './emailTemplates';
+import { escapeHtml } from './emailTemplates';
 import type { EmailPayload, EmailSendResult, IEmailTransport, OutboxRecord, OutboxStatus } from './types';
 
 export interface OutboxProcessorOptions {
@@ -12,6 +13,7 @@ export interface OutboxProcessorOptions {
   maxBackoffMs?: number;
   now?: () => number;
   sendSpacingMs?: number;
+  accountNotifications?: boolean;
 }
 
 export class OutboxProcessor {
@@ -26,6 +28,7 @@ export class OutboxProcessor {
   private sendSpacingMs: number;
   private intervalTimer?: NodeJS.Timeout;
   private isProcessing: boolean = false;
+  private table: 'email_outbox' | 'account_email_outbox';
 
   constructor(
     db: DatabaseSync | AsyncDatabase,
@@ -33,6 +36,7 @@ export class OutboxProcessor {
     options: OutboxProcessorOptions = {}
   ) {
     this.db = db;
+    this.table = options.accountNotifications ? 'account_email_outbox' : 'email_outbox';
     this.transport = transport;
     this.workerToken = randomUUID();
     this.batchSize = options.batchSize ?? 10;
@@ -60,6 +64,11 @@ export class OutboxProcessor {
       'UPCOMING_SIGNER_NOTICE',
       'ROUTE_COMPLETED',
       'PROCESSOR_HANDOFF',
+      'ACCOUNT_CREATED',
+      'REPLACEMENT_PROPOSED',
+      'REPLACEMENT_DECLINED',
+      'REPLACEMENT_RESOLVED',
+      'ACCOUNT_ACCESS_READY',
     ];
     if (!validEventTypes.includes(record.event_type)) {
       return { valid: false, reason: 'Unsupported event type.' };
@@ -71,6 +80,14 @@ export class OutboxProcessor {
       return { valid: false, reason: 'Payload must be an object.' };
     }
     const p = payload as Record<string, unknown>;
+    if (this.table === 'account_email_outbox') {
+      if (String(record.event_type) === 'ACCOUNT_ACCESS_READY') {
+        return typeof p.name === 'string' && typeof p.portalUrl === 'string'
+          ? { valid: true } : { valid: false, reason: 'Missing access notification details.' };
+      }
+      return typeof p.name === 'string' && typeof p.email === 'string' && typeof p.department === 'string' && typeof p.portalUrl === 'string'
+        ? { valid: true } : { valid: false, reason: 'Missing account details.' };
+    }
     if (!p.requestId || typeof p.requestId !== 'string') {
       return { valid: false, reason: 'Missing requestId in payload.' };
     }
@@ -89,9 +106,10 @@ export class OutboxProcessor {
 
     // 1. Fetch eligible candidate IDs (pending due for retry, or expired leases from crashed workers)
     const findCandidatesSql = `
-      SELECT id FROM email_outbox
-      WHERE (status = 'pending' AND next_attempt_at <= ?)
-         OR (status = 'processing' AND lease_expires_at <= ?)
+      SELECT id FROM ${this.table}
+      WHERE ((status = 'pending' AND next_attempt_at <= ?)
+         OR (status = 'processing' AND lease_expires_at <= ?))
+        AND event_type NOT IN (SELECT event_type FROM disabled_email_events)
       ORDER BY created_at ASC
       LIMIT ?
     `;
@@ -112,7 +130,7 @@ export class OutboxProcessor {
     // 2. Claim candidate rows atomically with worker lease
     const leaseExpires = nowMs + this.leaseDurationMs;
     const claimSql = `
-      UPDATE email_outbox
+      UPDATE ${this.table}
       SET status = 'processing',
           lease_token = ?,
           lease_expires_at = ?
@@ -122,7 +140,7 @@ export class OutboxProcessor {
     `;
 
     const claimedRecords: OutboxRecord[] = [];
-    const selectSql = 'SELECT * FROM email_outbox WHERE id = ?';
+    const selectSql = `SELECT * FROM ${this.table} WHERE id = ?`;
 
     for (const id of candidateIds) {
       if ('prepare' in this.db) {
@@ -189,7 +207,20 @@ export class OutboxProcessor {
       // 2. Safely render email content before touching transport or recording attempt
       let rendered: { html: string; text: string };
       try {
-        rendered = renderEmailContent(record.event_type, payload);
+        if (String(record.event_type) === 'ACCOUNT_ACCESS_READY') {
+          const account = payload as unknown as { name: string; portalUrl: string };
+          rendered = {
+            text: `Hi ${account.name}, your company access is ready. Open PreciSign: ${account.portalUrl}`,
+            html: `<p>Hi ${escapeHtml(account.name)}, your company access is ready.</p><p><a href="${escapeHtml(account.portalUrl)}">Open PreciSign</a></p>`,
+          };
+        } else if (this.table === 'account_email_outbox') {
+          const account = payload as unknown as { name: string; email: string; department: string; jobTitle?: string; portalUrl: string };
+          const lines = [`Name: ${account.name}`, `Email: ${account.email}`, `Department: ${account.department}`, `Suggested title: ${account.jobTitle || 'Not provided'}`];
+          rendered = {
+            text: `A new account was created.\n\n${lines.join('\n')}\n\nManage access: ${account.portalUrl}`,
+            html: `<h1>New PreciSign account</h1><p>A new account was created. Review their company and form access.</p>${lines.map(line => `<p>${escapeHtml(line)}</p>`).join('')}<p><a href="${escapeHtml(account.portalUrl)}" style="display:inline-block;background:#0c5553;color:#ffffff;padding:10px 16px;text-decoration:none;border-radius:4px">Open user directory</a></p>`,
+          };
+        } else rendered = renderEmailContent(record.event_type, payload);
         if (!rendered.html || !rendered.text) {
           throw new Error('Email template generated empty content.');
         }
@@ -208,19 +239,20 @@ export class OutboxProcessor {
       const attemptTime = this.now();
       // SQLite serializes this conditional write across workers sharing the outbox.
       const pacingGuard = this.sendSpacingMs > 0
-        ? "AND NOT EXISTS (SELECT 1 FROM email_outbox WHERE last_attempt_at > ?)"
+        ? `AND NOT EXISTS (SELECT 1 FROM email_outbox WHERE last_attempt_at > ? UNION ALL SELECT 1 FROM account_email_outbox WHERE last_attempt_at > ?)`
         : "";
       const recordAttemptSql = `
-        UPDATE email_outbox
+        UPDATE ${this.table}
         SET attempts = attempts + 1,
             first_attempt_at = COALESCE(first_attempt_at, ?),
             last_attempt_at = ?
         WHERE id = ? AND lease_token = ? AND lease_expires_at > ?
+        AND event_type NOT IN (SELECT event_type FROM disabled_email_events)
         ${pacingGuard}
       `;
 
       const attemptArgs = [attemptTime, attemptTime, record.id, token, attemptTime];
-      if (this.sendSpacingMs > 0) attemptArgs.push(attemptTime - this.sendSpacingMs);
+      if (this.sendSpacingMs > 0) attemptArgs.push(attemptTime - this.sendSpacingMs, attemptTime - this.sendSpacingMs);
       let attemptRecorded = false;
       if ('prepare' in this.db) {
         const attRes = this.db.prepare(recordAttemptSql).run(...attemptArgs);
@@ -432,7 +464,7 @@ export class OutboxProcessor {
     args.push(id);
     args.push(leaseToken);
 
-    const sql = `UPDATE email_outbox SET ${parts.join(', ')} WHERE id = ? AND lease_token = ?`;
+    const sql = `UPDATE ${this.table} SET ${parts.join(', ')} WHERE id = ? AND lease_token = ?`;
 
     if ('prepare' in this.db) {
       const res = this.db.prepare(sql).run(...args);

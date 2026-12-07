@@ -2,6 +2,20 @@
 
 Run commands from the repository root using existing installed dependencies. Node must satisfy package.json (`>=24.11.0 <25`); inspected runtime is 24.11.0. No installation is needed for this checkout. Commands below are PowerShell-compatible unless marked otherwise. `npm run lint` runs `tsc --noEmit`, NOT ESLint.
 
+## RBAC v2 review
+
+For the current local RBAC work, see [RBAC v2 handoff](../RBAC_V2_HANDOFF.md) and the [feature index](../navigation/feature-index.md). Confirm the branch and current files before testing. Some older paths in the table below predate the `frontend/`, `backend/`, and `shared/` layout, so resolve each path against the current tree.
+
+For isolated access and workflow checks, inspect each fixture and clear `PRECISIGN_TURSO_TEST_URL` before running:
+
+```powershell
+Remove-Item Env:PRECISIGN_TURSO_TEST_URL -ErrorAction SilentlyContinue
+$env:NODE_ENV = 'test'
+node --import tsx --test shared/utils/routeAccess.test.ts shared/utils/directoryRoutes.test.ts backend/src/reads.test.ts backend/src/accountAdmin.test.ts backend/src/workflows.test.ts backend/src/requests.boundaries.test.ts
+```
+
+Run the required baseline and temporary-output build from `AGENTS.md` as well. These tests do not establish browser behavior or real email delivery.
+
 ## Select the smallest relevant check
 
 Common success criterion: exit 0, all applicable tests pass, no unexplained skips. Report counts and failures, not simply "verified". The checked-in tests use synthetic fixtures, mocked storage, in-memory SQLite or temporary directories. Before executing a newly selected integration test, inspect its database creation, child-process environment and cleanup. Never assume DATABASE_PATH overrides an explicitly opened database. Never run provisioning/restore as a test against runtime storage.

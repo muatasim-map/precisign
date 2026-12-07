@@ -14,6 +14,9 @@ export function renderEmailSubject(eventType: EmailEventType, payload: EmailPayl
   const code = payload.displayId || payload.requestId;
   const form = payload.formType;
   switch (eventType) {
+    case 'REPLACEMENT_PROPOSED': return `Final approval assignment offered · ${code}`;
+    case 'REPLACEMENT_DECLINED': return `Final approval assignment declined · ${code}`;
+    case 'REPLACEMENT_RESOLVED': return `Final approval step signed · ${code}`;
     case 'REQUEST_SUBMITTED':
       return `Request submitted · ${form} · ${code}`;
     case 'ACTION_REQUIRED':
@@ -235,6 +238,18 @@ function renderBilingualFormHtml(preview: FormBilingualPreview): string {
 }
 
 export function renderEmailContent(eventType: EmailEventType, payload: EmailPayload): { html: string; text: string } {
+  const message = {
+    REPLACEMENT_PROPOSED: 'You were offered a final approval assignment. Open PreciSign to accept or decline.',
+    REPLACEMENT_DECLINED: 'The proposed final approver declined. Open PreciSign to review the assignment.',
+    REPLACEMENT_RESOLVED: 'The other final approver signed the step. Open PreciSign to review the request.',
+  } as const;
+  if (eventType in message) {
+    const body = message[eventType as keyof typeof message];
+    return {
+      text: `${body} ${payload.portalUrl}`,
+      html: `<p>${escapeHtml(body)}</p><p><a href="${escapeHtml(payload.portalUrl)}">Open PreciSign</a></p>`,
+    };
+  }
   const name = escapeHtml(payload.recipientName);
   const company = escapeHtml(payload.companyName || payload.companyId);
   const formType = escapeHtml(payload.formType);

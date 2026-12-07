@@ -67,6 +67,36 @@ test('super-admin directory preserves identity, revokes sessions, and clears acc
     assert.equal(access.must_change_password, 1);
     assert.equal(access.is_super_admin, 0);
     assert.equal((await create(admin, createEmail.toUpperCase())).status, 409);
+    const grantNewAccount = () => fetch(`${base}/${created.id}/grants`, {
+      method: 'PUT', headers: { Cookie: admin, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ companyIds: ['PEW'], formsByCompany: {}, routeRights: { PEW: { submission: { excludedForms: [] } } } }),
+    });
+    assert.equal((await grantNewAccount()).status, 204);
+    assert.ok(JSON.parse(String((await execute('SELECT form_grants FROM account_access WHERE user_id=?', created.id))[0].form_grants)).PEW.includes('IT Request'));
+    assert.equal((await grantNewAccount()).status, 204);
+    const notifications = await execute("SELECT recipient_email FROM account_email_outbox WHERE recipient_user_id=? AND event_type='ACCOUNT_ACCESS_READY'", created.id);
+    assert.deepEqual(notifications.map(row => row.recipient_email), [createEmail]);
+    if (local) {
+      const organization = new URL('/api/admin/organization', base).href;
+      const change = (kind: string, body: unknown, cookie = admin) => fetch(`${organization}/${kind}`, {
+        method: 'PUT', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      assert.equal((await fetch(organization, { headers: { Cookie: user } })).status, 403);
+      assert.equal((await change('company-manager', { companyId: 'PEW', managerId: userId }, user)).status, 403);
+      assert.equal((await change('company-manager', { companyId: 'PEW', managerId: userId })).status, 204);
+      for (const companyId of ['PEW', 'ICCL']) {
+        const departmentId = `${companyId}-quality`;
+        assert.equal((await change('department', { id: departmentId, companyId, name: 'Quality', headId: userId })).status, 204);
+        assert.equal((await change('membership', { departmentId, employeeId: created.id, assigned: true })).status, 204);
+      }
+      assert.equal((await change('reporting', { employeeId: created.id, managerId: userId })).status, 204);
+      assert.equal((await change('reporting', { employeeId: userId, managerId: created.id })).status, 409);
+      const settings = await (await fetch(organization, { headers: { Cookie: admin } })).json();
+      assert.deepEqual(settings.departments.map((department: { headId: string }) => department.headId), [userId, userId]);
+      assert.deepEqual(settings.companyManagers, [{ companyId: 'PEW', managerId: userId }]);
+      assert.deepEqual(settings.reporting, [{ employeeId: created.id, managerId: userId }]);
+      assert.equal(settings.memberships.length, 2);
+    }
     const userSession = { headers: { Cookie: user } };
     const bootstrap = new URL('/api/bootstrap', base);
     const changeGrants = (forms: string[], submission?: unknown) => fetch(`${base}/${userId}/grants`, {
@@ -94,7 +124,7 @@ test('super-admin directory preserves identity, revokes sessions, and clears acc
     assert.equal((await get(user)).status, 403);
     assert.equal((await patch(userId, user, { isDisabled: true })).status, 403);
     assert.equal((await patch(userId, user, { role: 'Finance' })).status, 403);
-    assert.equal((await patch(userId, admin, { role: 'Director' })).status, 400);
+    assert.equal((await patch(userId, admin, { role: 'Super Admin' })).status, 400);
     assert.equal((await patch(userId, admin, { role: 'Finance' })).status, 204);
     assert.equal((await lookupSession(oldToken))?.role, 'Finance');
     assert.equal((await patch(userId, admin, { role: 'Employee' })).status, 204);
@@ -117,6 +147,27 @@ test('super-admin directory preserves identity, revokes sessions, and clears acc
     assert.equal(restored.company_grants, '[]');
     assert.equal(restored.form_grants, '{}');
     assert.equal((await execute('SELECT email FROM users WHERE id=?', userId))[0].email, newEmail);
+    assert.equal((await patch(created.id, admin, { role: 'Director' })).status, 204);
+    const director = (await execute('SELECT company_grants, form_grants FROM account_access WHERE user_id=?', created.id))[0];
+    assert.deepEqual(JSON.parse(String(director.company_grants)), ['PEW', 'ICCL', 'FSG']);
+    const directorForms = JSON.parse(String(director.form_grants));
+    assert.ok(['PEW', 'ICCL', 'FSG'].every(company => directorForms[company].includes('Expense Claim')));
+    const finalCompanyIds = ['PEW', 'ICCL', 'FSG'];
+    const finalGrants = await fetch(`${base}/${created.id}/grants`, {
+      method: 'PUT', headers: { Cookie: admin, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        companyIds: finalCompanyIds, formsByCompany: directorForms,
+        routeRights: Object.fromEntries(finalCompanyIds.map(company => [company, { allFormsFinalApprover: true }])),
+      }),
+    });
+    assert.equal(finalGrants.status, 204);
+    const roster = await (await fetch(bootstrap, { headers: { Cookie: admin } })).json();
+    const finalApprover = roster.users.find((entry: { id: string }) => entry.id === created.id);
+    assert.ok(finalCompanyIds.every(company => finalApprover.routeRights[company].allFormsFinalApprover));
+    assert.equal((await patch(created.id, admin, { role: 'Employee' })).status, 204);
+    const demoted = (await execute('SELECT role_override, company_grants FROM account_access WHERE user_id=?', created.id))[0];
+    assert.equal(demoted.role_override, 'Employee');
+    assert.deepEqual(JSON.parse(String(demoted.company_grants)), finalCompanyIds);
   } finally {
     server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
     if (remote) await remote.transaction(async tx => {

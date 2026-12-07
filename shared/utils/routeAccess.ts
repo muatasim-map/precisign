@@ -3,8 +3,10 @@ import { canUserAccessCompany } from './companyAccess';
 import { hasProcessorHandoff } from './processorHandoff';
 
 export function canReadPreciRoute(user: UserProfile, request: RequestRecord) {
-  return canUserAccessCompany(user,request.companyId) && Boolean(
-    user.isGroupAdmin || user.role === 'Director' || user.role === 'General Manager' || user.canReplaceFinalApprover ||
+  if (user.isSuperAdmin) return true;
+  if (!canUserAccessCompany(user, request.companyId) || request.revokedReaderIds?.includes(user.id)) return false;
+  return Boolean(
+    request.grantedReaderIds?.includes(user.id) || request.processorReassignments?.some(change => change.from === user.id) ||
     hasProcessorHandoff(request, user.id) || request.requesterId === user.id || (request.formType === 'Cash Voucher' && request.status === 'Approved' && !!request.processing?.cashPayout && request.formData.cashVoucher?.recipientUserId === user.id) ||
     request.approvalSteps?.some(step => step.assignedUserId === user.id) ||
     request.formerSignerIds?.includes(user.id) || request.pendingReplacement?.newUserId === user.id ||

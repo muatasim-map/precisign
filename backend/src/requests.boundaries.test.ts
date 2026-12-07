@@ -197,7 +197,7 @@ test('attachment limits, authorization, rollback and restart preserve request hi
     const alternateId=await provisionUser(db,{email:'alternate-director@example.test',name:'Alternate Director',department:'Test',companyId:'PEW',role:'Director'},'Synthetic-test-password-123');
     cookies.push(`precisign_session=${createSession(db,alternateId)}`);
     const overrideCandidate=await matrixRecord();
-    assert.equal((await call('/requests/'+overrideCandidate.id+'/override',4,{expectedRevision:1,reason:'Unassigned Director',signatureDataUrl:mark})).status,403);
+    assert.equal((await call('/requests/'+overrideCandidate.id+'/override',4,{expectedRevision:1,reason:'Unassigned Director',signatureDataUrl:mark})).status,404);
     const overridden=await (await call('/requests/'+overrideCandidate.id+'/override',2,{expectedRevision:1,reason:'Assigned final approver',signatureDataUrl:mark})).json();
     assert.equal(overridden.status,'Approved');
     assert.equal(overridden.approvalHistory.at(-1).actionByUserId,ids[2]);
@@ -221,10 +221,30 @@ test('attachment limits, authorization, rollback and restart preserve request hi
     assert.equal(proposal.approvalSteps[1].assignedUserId,ids[2]);
     assert.equal((await call(rr+'/override',4,{expectedRevision:2,reason:'Not accepted',signatureDataUrl:mark})).status,403);
     const accepted=await(await call(rr+'/accept-replacement',4,{expectedRevision:2,accept:true})).json();
-    assert.equal(accepted.approvalSteps[1].assignedUserId,alternateId);
-    assert.equal(accepted.formerSignerIds.includes(ids[2]),true);
-    assert.equal((await call(rr+'/override',2,{expectedRevision:3,reason:'Former signer',signatureDataUrl:mark})).status,403);
-    assert.equal((await call(rr+'/override',4,{expectedRevision:3,reason:'Accepted final',signatureDataUrl:mark})).status,200);
+    assert.equal(accepted.approvalSteps[1].assignedUserId,ids[2]);
+    assert.equal(accepted.pendingReplacement.accepted,true);
+    const queuedFor = (requestId: string, event: string) => db.prepare(
+      'SELECT recipient_user_id, payload_json FROM email_outbox WHERE request_id=? AND event_type=?'
+    ).all(requestId, event);
+    const invitations = queuedFor(replaceRoute.id, 'REPLACEMENT_PROPOSED');
+    assert.deepEqual(invitations.map(email => email.recipient_user_id), [alternateId]);
+    assert.equal(JSON.parse(String(invitations[0].payload_json)).dynamicSummary, undefined);
+    const attempts = await Promise.all([2, 4].map(actor => call(rr+'/approve',actor,{expectedRevision:3,signatureDataUrl:mark})));
+    assert.deepEqual(attempts.map(response => response.status).sort(),[200,409]);
+    const signed = await attempts.find(response => response.ok)!.json();
+    assert.equal(signed.approvalSteps[1].status,'Approved');
+    assert.equal(signed.pendingReplacement,undefined);
+    assert.equal(signed.approvalHistory.filter((event: {action: string}) => event.action === 'Approved').length,1);
+    const winner = signed.approvalSteps[1].assignedUserId;
+    assert.deepEqual(queuedFor(replaceRoute.id, 'REPLACEMENT_RESOLVED').map(email => email.recipient_user_id),
+      [winner === ids[2] ? alternateId : ids[2]]);
+    const declinedRoute = await matrixRecord();
+    const declinedPath = '/requests/' + declinedRoute.id;
+    assert.equal((await call(declinedPath + '/replace', 2, {
+      expectedRevision: 1, stageId: workflow.stages[1].id, newUserId: alternateId, reason: 'Unavailable',
+    })).status, 200);
+    assert.equal((await call(declinedPath + '/accept-replacement', 4, { expectedRevision: 2, accept: false })).status, 200);
+    assert.deepEqual(queuedFor(declinedRoute.id, 'REPLACEMENT_DECLINED').map(email => email.recipient_user_id), [ids[2]]);
     const er='/requests/'+earlyRoute.id;
     const earlyFinal=await (await call(er+'/approve',2,{expectedRevision:1,signatureDataUrl:mark})).json();
     assert.equal(earlyFinal.status,'Pending Approval');

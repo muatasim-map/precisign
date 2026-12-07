@@ -11,16 +11,17 @@ import { draftRevision, readDraft, readDraftAsync, writeDraft, writeDraftAsync }
 import { RequestError, fail, fields, text, bytes, attachments, form } from './requestValidation';
 import { safeProfile } from './auth';
 import { processorHandoffRoutes } from './processorHandoffRoutes';
-import { assignedProcessorIds, resolveProcessorChoices } from '../../shared/utils/processorHandoff';
+import { assignedProcessorIds, canReassignProcessorTask, resolveProcessorChoices } from '../../shared/utils/processorHandoff';
 import { canAppearAsSigner, canUserAccessCompany, canUserStartForm } from '../../shared/utils/companyAccess';
 import { createNewRequestRecord, approveRequestStage, returnRequestForCorrection, rejectRequest, resubmitCorrectedRequest, completePreciRoute, cancelPreciRoute } from '../../shared/utils/workflowEngine';
 import type { AdminWorkFormData, AttachmentItem, CompanyId, RequestRecord, UserProfile, WorkflowConfig } from '../../shared/types/index';
 import { SUBMITTABLE_FORMS } from '../../shared/types/apiTypes';
-import { recordProcessing, processingLabels, processingRequiresSignature, financeHoldActions } from '../../shared/utils/routeProcessing';
+import { pendingProcessing, recordProcessing, processingLabels, processingRequiresSignature, financeHoldActions } from '../../shared/utils/routeProcessing';
 import { expenseEvidenceError, preservesExpenseReceipts } from '../../shared/utils/expenseEvidence';
 import { applySignerChoices } from '../../shared/utils/signingSelection';
 import {
   buildSubmissionEmails,
+  createOutboxItem,
   buildProcessorEmail,
   buildNextActionEmail,
   buildCompletionEmail,
@@ -264,6 +265,61 @@ export function requestRoutes(
       res.status(201).json(record);
     } catch (error) { next(error); }
   });
+  router.put('/requests/:id/access', async (req, res, next) => {
+    try {
+      fields(req.body, ['userId', 'allowed', 'expectedRevision']);
+      const { userId, allowed, expectedRevision } = req.body;
+      if (typeof userId !== 'string' || !userId.trim() || userId.length > 150
+        || typeof allowed !== 'boolean' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+        fail('Invalid request access change.');
+      }
+      const lookup = 'SELECT record, revision FROM requests WHERE id=?';
+      const targetLookup = 'SELECT * FROM account_profiles WHERE id=?';
+      const update = 'UPDATE requests SET record=?, revision=? WHERE id=? AND revision=?';
+      function authorize(actor: UserProfile) {
+        if (!actor.isSuperAdmin) throw new RequestError(403, 'Super admin required.');
+      }
+      function change(row?: Record<string, unknown>, target?: Record<string, unknown>) {
+        if (!row || !target) throw new RequestError(404, 'Request or account not found.');
+        const record = JSON.parse(String(row.record)) as RequestRecord;
+        if (Number(row.revision) !== expectedRevision) {
+          throw new RequestError(409, 'Request changed. Refresh and review again.', 'REQUEST_CONFLICT');
+        }
+        if (allowed && (target.is_disabled === 1 || !canUserAccessCompany(safeProfile(target), record.companyId))) {
+          fail('The account needs active company access.');
+        }
+        if (!allowed) {
+          const awaitingSignatures = record.status === 'Pending Approval' || record.status === 'Returned for Correction';
+          const activeSigner = awaitingSignatures && (record.approvalSteps?.some(step =>
+            step.assignedUserId === userId && (step.status === 'Pending' || step.status === 'Waiting'))
+            || record.pendingReplacement?.newUserId === userId);
+          const activeProcessor = record.processorHandoff?.some(task => canReassignProcessorTask(record, task.taskId, userId))
+            || (!record.processorHandoff?.length && (awaitingSignatures || pendingProcessing(record))
+              && record.workflowConfig?.processingUserIds?.includes(userId));
+          if (activeSigner || activeProcessor) {
+            throw new RequestError(409, 'Reassign this employee’s outstanding work before removing access.');
+          }
+        }
+        record.grantedReaderIds = (record.grantedReaderIds ?? []).filter(id => id !== userId);
+        record.revokedReaderIds = (record.revokedReaderIds ?? []).filter(id => id !== userId);
+        (allowed ? record.grantedReaderIds : record.revokedReaderIds).push(userId);
+        const revision = expectedRevision + 1;
+        return [JSON.stringify({ ...record, revision }), revision, req.params.id, expectedRevision] as const;
+      }
+      const changed = 'prepare' in db ? transaction(db, () => {
+        authorize(res.locals.requireCurrentUser());
+        const args = change(db.prepare(lookup).get(req.params.id), db.prepare(targetLookup).get(userId));
+        return db.prepare(update).run(...args).changes;
+      }) : await db.transaction(async tx => {
+        authorize(await res.locals.requireCurrentUserAsync(tx));
+        const row = (await tx.execute(lookup, [req.params.id])).rows[0];
+        const target = (await tx.execute(targetLookup, [userId])).rows[0];
+        return (await tx.execute(update, [...change(row, target)])).rowsAffected;
+      });
+      if (Number(changed) !== 1) throw new RequestError(409, 'Request changed. Refresh and review again.', 'REQUEST_CONFLICT');
+      res.status(204).end();
+    } catch (error) { next(error); }
+  });
   router.post('/requests/:id/:action', async (req, res, next) => {
     try {
       const action = req.params.action; const body = req.body; const actor = res.locals.user;
@@ -327,6 +383,21 @@ export function requestRoutes(
           attachmentVersions: action === 'resubmit' ? [...(request.attachmentVersions || []), { version: request.documentVersion, attachments: request.attachments }] : request.attachmentVersions };
         if (record.pendingReplacement && (record.status !== 'Pending Approval' || ['Approved','Bypassed','Rejected'].includes(record.approvalSteps.find(step => step.stageId === record.pendingReplacement!.stageId)?.status || ''))) record.pendingReplacement = undefined;
         return record;
+      }
+      function replacementNotice(record: RequestRecord, previous: RequestRecord, actorId: string) {
+        const pending = previous.pendingReplacement;
+        if (action === 'replace' && record.pendingReplacement) {
+          return { event: 'REPLACEMENT_PROPOSED', userId: record.pendingReplacement.newUserId } as const;
+        }
+        if (!pending) return;
+        if (action === 'accept-replacement' && body.accept === false) {
+          return { event: 'REPLACEMENT_DECLINED', userId: pending.proposedBy } as const;
+        }
+        if ((action === 'approve' || action === 'override') && !record.pendingReplacement
+          && record.approvalSteps.at(-1)?.status === 'Approved'
+          && previous.approvalSteps.at(-1)?.status !== 'Approved') {
+          return { event: 'REPLACEMENT_RESOLVED', userId: actorId === pending.newUserId ? pending.oldUserId : pending.newUserId } as const;
+        }
       }
       function updateArgs(record: ReturnType<typeof transitionRecord>) {
         return [record.status, record.revision, JSON.stringify(record), record.id, body.expectedRevision];
@@ -392,6 +463,16 @@ export function requestRoutes(
             const item = buildNotificationFromPlan(plan, user, record, previousRecord, now());
             if (item) enqueueOutboxSync(db, [item]);
           }
+          const notice = replacementNotice(record, previousRecord, actor.id);
+          if (notice) {
+            const recipient = getUser(notice.userId);
+            if (recipient && !recipient.isDisabled) {
+              const item = createOutboxItem(notice.event, record, recipient, now(), {
+                dynamicSummary: undefined, precirouteTrail: undefined, amountHighlight: undefined, emailNote: undefined,
+              });
+              enqueueOutboxSync(db, [item]);
+            }
+          }
 
           return record;
         }) : await db.transaction(async tx => {
@@ -424,6 +505,16 @@ export function requestRoutes(
             const user = await getUserAsync(plan.userId);
             const item = buildNotificationFromPlan(plan, user, record, previousRecord, now());
             if (item) await enqueueOutboxAsync(tx, [item]);
+          }
+          const notice = replacementNotice(record, previousRecord, actor.id);
+          if (notice) {
+            const recipient = await getUserAsync(notice.userId);
+            if (recipient && !recipient.isDisabled) {
+              const item = createOutboxItem(notice.event, record, recipient, now(), {
+                dynamicSummary: undefined, precirouteTrail: undefined, amountHighlight: undefined, emailNote: undefined,
+              });
+              await enqueueOutboxAsync(tx, [item]);
+            }
           }
 
           return record;

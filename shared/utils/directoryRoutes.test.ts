@@ -44,7 +44,7 @@ test('directory selection permits company users, omits intermediate steps and re
   const outsider = { ...people[3], companyGrants: ['FSG'] as const };
   assert.ok(applySignerChoices(workflow, [people[0], { ...outsider, companyGrants: ['FSG'] }], 'requester', { final: 'backup' }).error);
 });
-test('latest current-version signer proposes final replacement and authority transfers only on acceptance', () => {
+test('latest current-version signer proposes final replacement and acceptance preserves the original assignment until signing', () => {
   const request = route();
   assert.equal(proposeSignerReplacement(request, people[4], people[3], 'final', 'Unavailable').success, false);
   const proposal = proposeSignerReplacement(request, people[1], people[3], 'final', 'Unavailable');
@@ -53,8 +53,8 @@ test('latest current-version signer proposes final replacement and authority tra
   const declined = acceptSignerReplacement(proposal.updatedRequest!, people[3], false);
   assert.equal(declined.updatedRequest?.approvalSteps.at(-1)?.assignedUserId, 'final');
   const accepted = acceptSignerReplacement(proposal.updatedRequest!, people[3], true);
-  assert.equal(accepted.updatedRequest?.approvalSteps.at(-1)?.assignedUserId, 'backup');
-  assert.equal(canCompleteWithOutstandingSteps(accepted.updatedRequest!, 'backup'), true);
+  assert.equal(accepted.updatedRequest?.approvalSteps.at(-1)?.assignedUserId, 'final');
+  assert.equal(canCompleteWithOutstandingSteps(accepted.updatedRequest!, 'final'), true);
   accepted.updatedRequest!.workflowConfig.allowFinalBypass = false;
   assert.equal(canCompleteWithOutstandingSteps(accepted.updatedRequest!, 'backup'), false);
   const withoutReviewer = route();
@@ -88,4 +88,26 @@ test('an included optional step cannot silently disappear without a selected sig
     review: { primaryId: null, secondaryIds: [] }, final: 'final',
   });
   assert.match(selected.error ?? '', /Choose a signer/);
+});
+
+test('all-form final approver grant extends final dropdowns within one company', () => {
+  const person = { ...people[4], routeRights: { PEW: { allFormsFinalApprover: true } } };
+  const config = { ...workflow, signerSelection: undefined };
+  assert.ok(signerOptions(config, config.stages[1], [...people, person].filter(user => user !== people[4]), 'requester').some(user => user.id === person.id));
+  assert.equal(signerOptions(config, config.stages[0], [person], 'requester').length, 0);
+  assert.equal(signerOptions(config, config.stages[1], [person], person.id).length, 0);
+  assert.equal(signerOptions({ ...config, companyId: 'ICCL' }, config.stages[1], [person], 'requester').length, 0);
+});
+
+test('replacement eligibility respects the saved step restriction', async () => {
+  const { canChooseReplacement } = await import('./routeReplacement');
+  const request = route();
+  const final = request.workflowConfig.stages.at(-1)!;
+  final.eligibleSignerIds = ['backup'];
+  assert.equal(canChooseReplacement(request, final.id, people[3]), true);
+  assert.equal(canChooseReplacement(request, final.id, people[4]), false);
+  const groupApprover = { ...people[4], routeRights: { PEW: { allFormsFinalApprover: true } } };
+  assert.equal(canChooseReplacement(request, final.id, groupApprover), true);
+  request.revokedReaderIds = [groupApprover.id];
+  assert.equal(canChooseReplacement(request, final.id, groupApprover), false);
 });

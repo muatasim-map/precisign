@@ -226,7 +226,7 @@ export const LegacyWorkflowSettingsView: React.FC = () => {
     setTimeout(() => setSaveFeedback(null), 3500);
   };
 
-  if (connected && !canConfigureSigningRoutes(currentUser)) return <div className="p-6 text-sm">Signing route settings require super admin, Director or group administrator access.</div>;
+  if (connected && !canConfigureSigningRoutes(currentUser)) return <div className="p-6 text-sm">Ask the super admin to grant signing route management for this company.</div>;
   if (connected && selectedCompanyId === 'PEG') return <div className="p-6 text-sm space-y-3"><p>Select a legal company to configure its signing routes.</p><select aria-label="Company for signing routes" value="" onChange={event => setSelectedCompanyId(event.target.value as CompanyId)} className="border rounded p-2"><option value="" disabled>Select company</option>{companies.filter(company => canUserAccessCompany(currentUser, company.id)).map(company => <option key={company.id} value={company.id}>{company.fullName}</option>)}</select></div>;
   if (connected && !canUserAccessCompany(currentUser, selectedCompanyId as CompanyId)) return <div className="p-6 text-sm">You do not have access to this company.</div>;
 

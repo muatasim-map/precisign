@@ -1,5 +1,7 @@
 # PreciSign pre-production handoff
 
+> **RBAC v2 update:** The owner’s later access and replacement decisions supersede conflicting historical requirements in this document. See [RBAC v2 handoff](RBAC_V2_HANDOFF.md). Implementation and migration remain in progress and require verification.
+
 ## Starting point
 
 Use this repository as the source of truth. Confirm the branch and working tree, then read [AGENTS.md](../AGENTS.md), the [PreciRoutes spec](PRECIROUTES_SPEC.md), the [implementation checklist](../tasks/preciroutes.md), and the [local pilot guide](LOCAL_PILOT.md).

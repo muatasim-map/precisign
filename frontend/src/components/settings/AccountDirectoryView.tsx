@@ -2,6 +2,7 @@ import { DirectorySkeleton } from '../common/Skeletons';
 import { toast } from '../common/Toaster';
 import { PageHeader } from '../common/PageHeader';
 import { AccessRightsMatrix } from './AccessRightsMatrix';
+import { canReassignProcessorTask } from '../../../../shared/utils/processorHandoff';
 import { useApp } from '../../context/AppContext';
 import { SUBMITTABLE_FORMS } from '../../../../shared/types/apiTypes';
 import type { UserProfile } from '../../types';
@@ -28,11 +29,13 @@ import {
   Eye,
   Check,
 } from 'lucide-react';
-import type { StaffRole, AccountDirectoryEntry, IAccountAdministrationRepository } from '../../services/repository';
+import type { EditableStaffRole, StaffRole, AccountDirectoryEntry, IAccountAdministrationRepository } from '../../services/repository';
 import { ApiError } from '../../services/apiTypes';
 import type { CompanyId } from '../../types';
 import { INITIAL_COMPANIES } from '../../data/seedData';
 import { companyForms } from '../library/FormsLibraryView';
+import { OrganizationPanel } from './OrganizationPanel';
+import { EmailNotificationsPanel } from './EmailNotificationsPanel';
 import { AccessRolesPanel } from './AccessRolesPanel';
 
 type Editor = { account: AccountDirectoryEntry; mode: 'access' | 'name' | 'email' | 'status' | 'reset' | 'role' };
@@ -59,6 +62,7 @@ const editorTitles = {
 };
 
 export function AccountDirectoryView({ repository }: { repository: IAccountAdministrationRepository }) {
+  const { requests, openReviewRequest, currentUser } = useApp();
   const [accounts, setAccounts] = useState<AccountDirectoryEntry[] | null>(null);
   const [query, setQuery] = useState(() => new URLSearchParams(window.location.search).get('account') ?? '');
   const [status, setStatus] = useState('all');
@@ -170,7 +174,7 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
             >
               <option value="all">All statuses</option>
               <option value="active">Active</option>
-              <option value="awaiting">Awaiting access</option>
+              <option value="awaiting">Needs access</option>
               <option value="disabled">Disabled</option>
             </select>
           </label>
@@ -211,8 +215,15 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
 
         <ul className="fade-in divide-y divide-workspace-line">
           {filtered?.map(account => {
+            const pendingAssignments = account.isDisabled && currentUser.isSuperAdmin ? requests.flatMap(request => {
+              const awaitingSignatures = request.status === 'Pending Approval' || request.status === 'Returned for Correction';
+              const signer = awaitingSignatures && (request.approvalSteps?.some(step => step.assignedUserId === account.id &&
+                (step.status === 'Waiting' || step.status === 'Pending')) || request.pendingReplacement?.newUserId === account.id);
+              const processor = request.processorHandoff?.some(task => canReassignProcessorTask(request, task.taskId, account.id));
+              return signer || processor ? [{ request, signer, processor }] : [];
+            }) : [];
             const hasMultipleCompanies = (account.companyGrants?.length ?? 0) > 1;
-            const isWorkflowAdmin = account.role === 'Director' || account.isGroupAdmin === true || account.isRouteAdmin === true || Object.values(account.routeRights ?? {}).some(right => right?.companyAdmin);
+            const isWorkflowAdmin = account.isSuperAdmin || Object.values(account.routeRights ?? {}).some(right => right?.companyAdmin) || Object.values(account.companyPermissions ?? {}).some(permissions => permissions?.includes('manage-routes'));
 
             return (
               <li className="preci-directory-row p-4 sm:p-5" key={account.id}>
@@ -231,7 +242,7 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
                       )}
                       {(account.isDisabled || isAwaitingAccess(account)) && <span className={`preci-tag ${account.isDisabled ? 'preci-tag-disabled' : 'preci-tag-active'}`}>
                         <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-                        {account.isDisabled ? 'Disabled' : 'Awaiting access'}
+                        {account.isDisabled ? 'Disabled' : 'Needs access'}
                       </span>}
                       {isWorkflowAdmin && (
                         <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-150" title="Can configure signing routes and manage intermediate signer replacements">
@@ -337,6 +348,16 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
 
                 {/* 3. Action Buttons */}
                 <div className="flex flex-wrap items-center gap-2 justify-end sm:justify-start">
+                  {pendingAssignments.length > 0 && <details className="w-full rounded-lg border border-slate-200 p-2 text-sm">
+                    <summary className="cursor-pointer font-semibold">{pendingAssignments.length} requests with work to reassign</summary>
+                    <ul className="mt-2 space-y-1">
+                      {pendingAssignments.map(({ request, signer, processor }) => <li key={request.id}>
+                        <button type="button" className="preci-link min-h-9 text-left" onClick={() => openReviewRequest(request.id)}>
+                          {request.companyId} · {request.displayId || request.id} · {signer && processor ? 'Signing and processing' : signer ? 'Signing' : 'Processing'}
+                        </button>
+                      </li>)}
+                    </ul>
+                  </details>}
                   {!account.isDisabled && account.companyGrants !== null && (
                     <button
                       type="button"
@@ -378,7 +399,7 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
                         onClick={event => openEditor(account, 'name', event.currentTarget)}>
                         <UsersRound aria-hidden="true" className="size-4" /> Change name
                       </button>}
-                      {account.companyGrants !== null && !account.isDisabled && !['Director', 'General Manager'].includes(account.role) && (
+                      {account.companyGrants !== null && !account.isDisabled && (
                         <button
                           type="button"
                           className="preci-menu-action w-full text-left"
@@ -414,6 +435,9 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
         </ul>
       </div>
 
+      {accounts && repository.getOrganization && repository.saveOrganization &&
+        <OrganizationPanel accounts={accounts} repository={repository} />}
+      {repository.getEmailNotifications && repository.setEmailNotification && <EmailNotificationsPanel repository={repository} />}
       {accounts && repository.listAccessRoles && repository.saveAccessRole && repository.assignAccessRoles &&
         <AccessRolesPanel accounts={accounts} onSaved={async () => { await refresh(); }} repository={repository as Required<Pick<IAccountAdministrationRepository, 'listAccessRoles' | 'saveAccessRole' | 'assignAccessRoles'>>} />}
 
@@ -464,7 +488,7 @@ function AccountEditor({
   const dialog = useRef<HTMLDialogElement>(null);
   const [employeeName, setEmployeeName] = useState(account.name);
   const [email, setEmail] = useState(account.email);
-  const [role, setRole] = useState<StaffRole | ''>('');
+  const [role, setRole] = useState<EditableStaffRole | ''>('');
   const { workflows } = useApp();
   const [useExplicitGrants, setUseExplicitGrants] = useState(false);
   const legacy = account.companyGrants === null;
@@ -503,12 +527,12 @@ function AccountEditor({
 
   // Display-only summary of the draft selection.
   const totalForms = companyIds.reduce((sum, id) => sum + startableForms(id, formGrants, routeRights, account.companyPermissions).length, 0);
-  const isRouteAdmin = account.isSuperAdmin || account.role === 'Director' || account.isGroupAdmin || account.isRouteAdmin || companyIds.some(id => routeRights[id]?.companyAdmin || account.companyPermissions?.[id]?.includes('manage-routes'));
+  const isRouteAdmin = account.isSuperAdmin || companyIds.some(id => routeRights[id]?.companyAdmin || account.companyPermissions?.[id]?.includes('manage-routes'));
   // Says where they can manage signing routes; organization-wide roles cover every company they can access.
-  const organizationRouteAdmin = account.isSuperAdmin || account.role === 'Director' || account.isGroupAdmin || account.isRouteAdmin;
+  const organizationRouteAdmin = account.isSuperAdmin;
   const companyRouteAdmin = companyIds.filter(id => routeRights[id]?.companyAdmin || account.companyPermissions?.[id]?.includes('manage-routes'));
   const routeAdminScope = !isRouteAdmin ? 'Cannot manage signing routes'
-    : organizationRouteAdmin ? 'Can manage signing routes (organization role)'
+    : organizationRouteAdmin ? 'Can manage signing routes across all companies'
     : 'Can manage signing routes in ' + companyRouteAdmin.join(', ');
   const initials = account.name.trim().split(/\s+/).slice(0, 2).map(part => part.charAt(0)).join('');
 
@@ -637,9 +661,10 @@ function AccountEditor({
                   value={role}
                   required
                   disabled={busy}
-                  onChange={event => setRole(event.target.value as StaffRole | '')}
+                  onChange={event => setRole(event.target.value as EditableStaffRole | '')}
                 >
                   <option value="">Choose role</option>
+                  <option value="Director">Director · Group access</option>
                   <option value="Employee">Employee (Standard)</option>
                   <option value="Admin">Admin processing</option>
                   <option value="IT">IT</option>

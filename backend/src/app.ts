@@ -62,6 +62,9 @@ export async function createApp(db: DatabaseSync | AsyncDatabase, config: Server
     next();
   });
   const now = config.now ?? Date.now;
+  const accountOutboxProcessor = new OutboxProcessor(db, transport, { now, accountNotifications: true });
+  (app as any).accountOutboxProcessor = accountOutboxProcessor;
+  if (config.autoStartWorker) accountOutboxProcessor.start();
   const attempts = new Map<string, { count: number; until: number }>();
   const dummyHash = await hashPassword('non-account-placeholder-password');
   const cookie = (value: string, maxAge: number) => `precisign_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${config.secureCookies ? '; Secure' : ''}`;
@@ -116,7 +119,8 @@ export async function createApp(db: DatabaseSync | AsyncDatabase, config: Server
   };
   app.post('/api/auth/signup', limitAuthAttempts(false), express.json({ limit: '3mb' }), async (req, res, next) => {
     try {
-      await registerAccount(db, req.body);
+      await registerAccount(db, req.body, { signupNotification: { origin, now: now() } });
+      if (config.autoStartWorker) accountOutboxProcessor.trigger().catch(() => {});
       res.status(201).json({ status: 'created' });
     } catch (error) { next(error); }
   });
@@ -149,6 +153,12 @@ export async function createApp(db: DatabaseSync | AsyncDatabase, config: Server
       const lookup = 'SELECT id, name, email, is_super_admin FROM account_profiles WHERE lower(email)=? AND coalesce(is_disabled,0)=0';
       const account = 'prepare' in db ? db.prepare(lookup).get(email) : (await db.execute(lookup, [email])).rows[0];
       if (!account) return;
+      const event = Number(account.is_super_admin) === 1 ? 'SUPER_ADMIN_PASSWORD_RESET' : 'PASSWORD_RESET_REQUESTED';
+      const disabledLookup = 'SELECT event_type FROM disabled_email_events WHERE event_type=?';
+      const disabled = 'prepare' in db
+        ? db.prepare(disabledLookup).get(event)
+        : (await db.execute(disabledLookup, [event])).rows[0];
+      if (disabled) return;
       if (Number(account.is_super_admin) !== 1) {
         await notifySuperAdmins(String(account.id), 'PreciSign password reset request',
           `${account.name} (${account.email}) requested a password reset. Open User Directory to review their account and create a private reset link.`);

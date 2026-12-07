@@ -88,7 +88,7 @@ export function WorkflowSettingsView() {
       <label className="text-sm font-semibold">Company
         <EditorSelect className="mt-1 font-normal" value={company} onChange={event => navigate({ company: event.target.value as CompanyId, form, legacy: false })}>
           <option value="" disabled>Choose a legal company</option>
-          {companies.filter(item => canUserAccessCompany(currentUser, item.id)).map(item => <option key={item.id} value={item.id}>{item.fullName}</option>)}
+          {companies.filter(item => canConfigureSigningRoutes(currentUser, item.id)).map(item => <option key={item.id} value={item.id}>{item.fullName}</option>)}
         </EditorSelect>
       </label>
       <label className="text-sm font-semibold">Form
@@ -98,7 +98,7 @@ export function WorkflowSettingsView() {
       </label>
     </fieldset>
     {change && <DiscardPrompt message="Switching company or form discards the changes you have not saved." onKeep={() => setChange(null)} onDiscard={() => apply(change)} />}
-    {legacy ? <LegacyWorkflowSettingsView /> : company && canUserAccessCompany(currentUser, company)
+    {legacy ? <LegacyWorkflowSettingsView /> : company && canConfigureSigningRoutes(currentUser, company)
       ? <SigningRouteSection key={company + form} companyId={company} form={form} onDirty={setDirty} onPending={setPending} />
       : <div className="workspace-panel"><EmptyState title="Choose a legal company" description="Pick a company above to set up who signs each form." /></div>}
     <section aria-labelledby="route-advanced" className="flex flex-wrap items-center justify-between gap-3 border-t border-workspace-line pt-5">
@@ -457,6 +457,15 @@ function StepEditor({ form, step, index, intermediateCount, eligible, issues, ac
           </EditorSelect>
           {issues.signer && <p id={`${id}-signer-issue`} className="route-issue"><AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />{issues.signer}</p>}
         </div>
+        <div className="mt-3 space-y-2">
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" className="preci-check" checked={step.eligibleSignerIds !== undefined}
+              onChange={event => onChange({ eligibleSignerIds: event.target.checked ? [] : undefined })} />
+            Limit requester choices for this step
+          </label>
+          {step.eligibleSignerIds !== undefined && <PeoplePicker label="Additional eligible signers" people={eligible}
+            selected={step.eligibleSignerIds} exclude={step.backupSignerIds ?? []} onChange={ids => onChange({ eligibleSignerIds: ids })} />}
+        </div>
         <details id={`${id}-backups`} className="route-backups mt-3" open={issues.backups ? true : undefined}>
           <summary className="route-backups-summary">
             <span className="min-w-0"><span className="flex items-center gap-1.5 text-sm font-semibold"><Users aria-hidden="true" className="size-4 text-workspace-muted" />{final ? 'Backup approvers' : 'Backup signers'}</span>
@@ -465,12 +474,12 @@ function StepEditor({ form, step, index, intermediateCount, eligible, issues, ac
                 : 'None · Optional'}</span></span>
             <span className="route-backups-action">Change<ChevronDown aria-hidden="true" className="route-accordion-chevron size-4" /></span>
           </summary>
-          <div className="mt-3"><PeoplePicker label={final ? 'Backup approvers' : 'Backup signers'} people={eligible} selected={step.backupSignerIds ?? []} exclude={step.assignedUserId ? [step.assignedUserId] : []}
+          <div className="mt-3"><PeoplePicker label={final ? 'Backup approvers' : 'Backup signers'} people={eligible} selected={step.backupSignerIds ?? []} exclude={[...(step.assignedUserId ? [step.assignedUserId] : []), ...(step.eligibleSignerIds ?? [])]}
             hideLegend invalid={!!issues.backups} describedBy={issues.backups ? `${id}-backups-issue` : undefined}
             onChange={ids => onChange({ backupSignerIds: ids, backupCompletionUserIds: undefined })} /></div>
         </details>
         {issues.backups && <p id={`${id}-backups-issue`} className="route-issue"><AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />{issues.backups}</p>}
-        <p className="mt-2 text-xs text-workspace-muted">Backups are inactive until the step is reassigned to them. Employees can choose other eligible company users for their request.</p>
+        <p className="mt-2 text-xs text-workspace-muted">Backups are inactive until the step is reassigned to them. The requester chooses from the eligible people for this step.</p>
       </div>
       {bypass && <label className="mt-4 flex items-start gap-3 rounded-lg bg-white/70 p-3 text-sm">
         <input type="checkbox" className="preci-check mt-0.5" checked={bypass.value} onChange={event => bypass.onChange(event.target.checked)} />

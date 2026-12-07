@@ -15,7 +15,15 @@ test('route reads require participation or explicit processing membership, withi
   assert.equal(canReadPreciRoute({...unrelated,companyId:'FSG',allowedCompanyIds:[]},route),false);
   route.workflowConfig.processingUserIds=[];
   route.formerSignerIds=[unrelated.id];assert.equal(canReadPreciRoute(unrelated,route),true);
-  assert.equal(canReadPreciRoute({...unrelated,role:'Director'},route),true);
+  route.revokedReaderIds = [unrelated.id];
+  assert.equal(canReadPreciRoute(unrelated, route), false);
+  assert.equal(canReadPreciRoute({ ...unrelated, isSuperAdmin: true, companyGrants: [] }, route), true);
+  route.revokedReaderIds = [];
+  route.formerSignerIds = [];
+  assert.equal(canReadPreciRoute({ ...unrelated, role: 'Director', isGroupAdmin: true, canReplaceFinalApprover: true }, route), false);
+  route.grantedReaderIds = [unrelated.id];
+  assert.equal(canReadPreciRoute(unrelated, route), true);
+  assert.equal(canReadPreciRoute({ ...unrelated, companyGrants: [] }, route), false);
 });
 
 test('declined replacement keeps original final signer and signed stages cannot be replaced', () => {
@@ -51,14 +59,48 @@ test('a configured backup gets the signing task only after activation and cannot
   assert.equal(canReadPreciRoute(backup, route), false);
   assert.equal(proposeSignerReplacement(route, stranger, backup, final.stageId, 'Unavailable').success, false);
   assert.equal(proposeSignerReplacement(route, admin, stranger, final.stageId, 'Unavailable').success, false);
-  const activated = proposeSignerReplacement(route, admin, backup, final.stageId, 'Unavailable').updatedRequest!;
-  assert.equal(needsMyAction(activated, primary.id), false);
-  assert.equal(needsMyAction(activated, backup.id), true);
-  assert.equal(canReadPreciRoute(backup, activated), true);
-  assert.equal(completePreciRoute({ request: activated, actingUser: backup, reason: 'Urgent', signatureDataUrl: 'mark' }).success, false);
-  assert.equal(approveRequestStage({ request: activated, actingUser: backup, signatureDataUrl: 'mark' }).success, true);
-  const restored = proposeSignerReplacement(activated, admin, primary, final.stageId, 'Returned').updatedRequest!;
-  assert.equal(needsMyAction(restored, primary.id), true);
-  assert.equal(needsMyAction(restored, backup.id), false);
-  assert.equal(restored.approvalHistory.at(-1)?.comments?.includes('Returned'), true);
+  const proposal = proposeSignerReplacement(route, admin, backup, final.stageId, 'Unavailable').updatedRequest!;
+  assert.equal(approveRequestStage({ request: proposal, actingUser: backup, signatureDataUrl: 'mark' }).success, false);
+  const accepted = acceptSignerReplacement(proposal, backup, true).updatedRequest!;
+  assert.equal(needsMyAction(accepted, primary.id), true);
+  assert.equal(needsMyAction(accepted, backup.id), true);
+  assert.equal(canReadPreciRoute(backup, accepted), true);
+  assert.equal(completePreciRoute({ request: accepted, actingUser: backup, reason: 'Urgent', signatureDataUrl: 'mark' }).success, false);
+  for (const [winner, other] of [[primary, backup], [backup, primary]]) {
+    const signed = approveRequestStage({ request: accepted, actingUser: winner, signatureDataUrl: 'mark' }).updatedRequest!;
+    assert.equal(signed.pendingReplacement, undefined);
+    assert.equal(signed.approvalSteps.at(-1)?.assignedUserId, winner.id);
+    assert.equal(signed.approvalSteps.at(-1)?.signatureDataUrl, 'mark');
+    assert.equal(canReadPreciRoute(other, signed), true);
+    assert.equal(approveRequestStage({ request: signed, actingUser: other, signatureDataUrl: 'second' }).success, false);
+  }
+});
+
+test('route management requires an explicit company grant or super admin access', async () => {
+  const { canConfigureSigningRoutes } = await import('./workflowAdministration');
+  const director = { ...INITIAL_USERS[0], role: 'Director' as const, isSuperAdmin: false, companyGrants: ['PEW', 'ICCL'] as const };
+  const user = { ...director, companyGrants: [...director.companyGrants], routeRights: {} };
+  assert.equal(canConfigureSigningRoutes(user, 'PEW'), false);
+  const delegated = { ...user, routeRights: { PEW: { companyAdmin: true } } };
+  assert.equal(canConfigureSigningRoutes(delegated, 'PEW'), true);
+  assert.equal(canConfigureSigningRoutes(delegated, 'ICCL'), false);
+  assert.equal(canConfigureSigningRoutes({ ...delegated, companyGrants: [] }, 'PEW'), false);
+  assert.equal(canConfigureSigningRoutes({ ...user, isSuperAdmin: true }, 'FSG'), true);
+});
+
+test('processing authority follows the current task assignment', async () => {
+  const { canRecordProcessing } = await import('./routeProcessing');
+  const old = { ...INITIAL_USERS[0], id: 'old-processor', companyGrants: ['PEW' as const] };
+  const replacement = { ...old, id: 'replacement-processor' };
+  const request = structuredClone(INITIAL_REQUESTS.find(record => record.companyId === 'PEW')!);
+  request.status = 'Approved';
+  request.processing = undefined;
+  request.formType = 'Administrative & Payment Request';
+  request.formData.administrativePayment = {} as NonNullable<typeof request.formData.administrativePayment>;
+  request.workflowConfig.processingUserIds = [old.id];
+  request.processorHandoff = [{ taskId: 'admin', userIds: [replacement.id] }];
+  assert.equal(canRecordProcessing(request, old, 'adminWork'), false);
+  assert.equal(canRecordProcessing(request, replacement, 'adminWork'), true);
+  request.revokedReaderIds = [replacement.id];
+  assert.equal(canRecordProcessing(request, replacement, 'adminWork'), false);
 });

@@ -70,7 +70,7 @@ export function AccessRightsMatrix({ grants, forms, rights, permissions, workflo
               value={!grants.includes(id) ? 'none' : rights[id]?.submission || SUBMITTABLE_FORMS.some(form => canStart(id, form)) ? 'submit' : 'view'}
               onChange={event => onCompany(id, event.target.value as 'none' | 'view' | 'submit')}>
               <option value="none">No access</option>
-              <option value="submit">Can submit</option>
+              <option value="submit">{grants.includes(id) ? 'Can submit' : 'Grant access and enable all forms'}</option>
               <option value="view">View only</option>
             </select>
             {grants.includes(id) && rights[id]?.submission !== false &&
@@ -80,6 +80,13 @@ export function AccessRightsMatrix({ grants, forms, rights, permissions, workflo
           <tr><th scope="row" className="p-3">Company Admin</th>{companies.map(id => <td key={id} className={'p-3 ' + columnClass(id)}>
             {grants.includes(id) ? <label className="flex min-h-10 items-center gap-2">
               <input type="checkbox" checked={rights[id]?.companyAdmin === true} onChange={event => onRights(id, { ...rights[id], companyAdmin: event.target.checked })} /> Manage {id} signing routes
+            </label> : '—'}
+          </td>)}</tr>
+          <tr><th scope="row" className="p-3">Final approver</th>{companies.map(id => <td key={id} className={'p-3 ' + columnClass(id)}>
+            {grants.includes(id) ? <label className="flex min-h-10 items-center gap-2">
+              <input type="checkbox" checked={rights[id]?.allFormsFinalApprover === true}
+                onChange={event => onRights(id, { ...rights[id], allFormsFinalApprover: event.target.checked })} />
+              Include in all {id} final approver lists
             </label> : '—'}
           </td>)}</tr>
           <tr><th scope="row" className="p-3">Responsibilities</th>{companies.map(id => <td key={id} className={'p-3 text-workspace-muted ' + columnClass(id)}>

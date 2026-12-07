@@ -33,6 +33,18 @@ export function hasReadHandoff(record: RequestRecord, userId: string) {
   return record.processorReads?.some(read => read.userId === userId && read.version === record.documentVersion) === true;
 }
 
+export function canReassignProcessorTask(record: RequestRecord, taskId: string, userId: string) {
+  if (!record.processorHandoff?.some(task => task.taskId === taskId && task.userIds.includes(userId))) return false;
+  if (record.status === 'Pending Approval' || record.status === 'Returned for Correction') return true;
+  if (record.status !== 'Approved') return false;
+  if (taskId === 'admin' && record.formType === 'Administrative & Payment Request' && record.formData.administrativePayment) return !record.processing?.adminWork;
+  if (taskId === 'finance' && record.formData.administrativePayment?.payment) return !record.processing?.payment;
+  if (taskId === 'finance' && record.formType === 'Expense Claim' && record.formData.expenseClaim) return !record.processing?.expenseSettlement;
+  if (taskId === 'it' && record.formData.itRequest) return !record.processing?.itWork;
+  if (taskId === 'cashier' && record.formData.cashVoucher) return !record.processing?.cashPayout;
+  return !hasReadHandoff(record, userId);
+}
+
 export type ProcessorChoices = Record<string, string[]>;
 
 export function resolveProcessorChoices(workflow: WorkflowConfig, users: UserProfile[], choices: unknown): ProcessorHandoff[] | undefined {

@@ -121,6 +121,7 @@ interface AppContextType {
   ) => Promise<{ success: boolean; error?: string }>;
   replaceSigner: (id: string, stageId: string, newUserId: string, reason: string) => Promise<{ success: boolean; error?: string }>;
   acceptReplacement: (id: string, accept: boolean) => Promise<{ success: boolean; error?: string }>;
+  setRequestAccess?: (id: string, userId: string, allowed: boolean) => Promise<void>;
   readLatestRoute: (id: string) => Promise<RequestRecord | null>;
   downloadAttachment?: (id: string, version: number, fileId: string) => Promise<Blob>;
   downloadDocumentPdf?: (id: string, version: number, updatedAt: string) => Promise<Blob>;
@@ -754,6 +755,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; apiData?: { boot
         recordRouteProcessing,
         replaceSigner,
         acceptReplacement,
+        setRequestAccess: apiRepository && currentUser.isSuperAdmin ? async (id, userId, allowed) => {
+          await apiRepository.setRequestAccess(id, userId, allowed, revisionOf(id));
+          await refreshRequests();
+        } : undefined,
         readLatestRoute,
         downloadAttachment: apiRepository ? (id, version, fileId) => apiRepository.downloadAttachment(id, version, fileId) : undefined,
         downloadDocumentPdf: apiRepository

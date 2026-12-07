@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RequestRecord, UserProfile } from '../../shared/types';
+import { canReadPreciRoute } from '../../shared/utils/routeAccess';
 import { canUserAccessCompany } from '../../shared/utils/companyAccess';
-import { assignedProcessorIds, canAppearAsProcessor, hasReadHandoff } from '../../shared/utils/processorHandoff';
+import { assignedProcessorIds, canAppearAsProcessor, canReassignProcessorTask, hasReadHandoff } from '../../shared/utils/processorHandoff';
 import { canConfigureSigningRoutes } from '../../shared/utils/workflowAdministration';
 import type { AsyncDatabase } from './asyncDatabase';
 import { safeProfile } from './auth';
@@ -28,14 +29,15 @@ export function processorHandoffRoutes(db: DatabaseSync | AsyncDatabase, now: ()
 
       const lookup = 'SELECT record,revision FROM requests WHERE id=?';
       const people = 'SELECT * FROM account_profiles WHERE id=? AND COALESCE(is_disabled,0)=0';
-      const update = 'UPDATE requests SET record=? WHERE id=? AND revision=?';
+      const update = 'UPDATE requests SET record=?, revision=? WHERE id=? AND revision=?';
       const apply = (actor: UserProfile, row: Record<string, unknown> | undefined, targetRow?: Record<string, unknown>) => {
         if (!row) throw new RequestError(404, 'Request not found.');
         const record = { ...JSON.parse(String(row.record)) as RequestRecord, revision: Number(row.revision) };
         if (!canUserAccessCompany(actor, record.companyId) || (intent
           ? !canConfigureSigningRoutes(actor, record.companyId)
-          : !assignedProcessorIds(record).includes(actor.id))) throw new RequestError(404, 'Request not found.');
-        if (record.status !== 'Approved' || version !== record.documentVersion) {
+          : !canReadPreciRoute(actor, record) || !assignedProcessorIds(record).includes(actor.id))) throw new RequestError(404, 'Request not found.');
+        const awaitingApproval = record.status === 'Pending Approval' || record.status === 'Returned for Correction';
+        if ((record.status !== 'Approved' && !(intent && awaitingApproval)) || version !== record.documentVersion) {
           throw new RequestError(409, 'The approved document changed. Reload it before continuing.', 'REQUEST_CONFLICT');
         }
         const at = new Date(now()).toISOString();
@@ -49,29 +51,29 @@ export function processorHandoffRoutes(db: DatabaseSync | AsyncDatabase, now: ()
 
         const target = targetRow && safeProfile(targetRow);
         const task = record.processorHandoff?.find(candidate => candidate.taskId === intent.taskId);
-        if (!task || !task.userIds.includes(intent.from) || hasReadHandoff(record, intent.from)) {
-          throw new RequestError(409, 'Only an unread assignment can be reassigned.', 'PROCESSOR_REASSIGNMENT');
+        if (!task || !canReassignProcessorTask(record, task.taskId, intent.from)) {
+          throw new RequestError(409, 'Choose an outstanding processing assignment.', 'PROCESSOR_REASSIGNMENT');
         }
-        if (!target || task.userIds.includes(target.id) || !canAppearAsProcessor(target, record.companyId, record.formType, task.taskId)) {
+        if (!target || record.revokedReaderIds?.includes(target.id) || task.userIds.includes(target.id) || !canAppearAsProcessor(target, record.companyId, record.formType, task.taskId)) {
           throw new RequestError(400, 'Choose an eligible replacement processor.', 'PROCESSOR_REASSIGNMENT');
         }
         const addedRecipient = !assignedProcessorIds(record).includes(intent.to);
         task.userIds = task.userIds.map(id => id === intent.from ? intent.to : id);
         record.processorReassignments = [...(record.processorReassignments ?? []), { ...intent, actorId: actor.id, at, version }];
-        const email = addedRecipient && intent.to !== record.requesterId ? buildProcessorEmail(record, target, now()) : undefined;
-        return { record, changed: true, email };
+        const email = record.status === 'Approved' && addedRecipient && intent.to !== record.requesterId ? buildProcessorEmail(record, target, now()) : undefined;
+        return { record: { ...record, revision: record.revision + 1 }, changed: true, email };
       };
 
       const result = 'prepare' in db ? transaction(db, () => {
         const result = apply(res.locals.requireCurrentUser(), db.prepare(lookup).get(req.params.id),
           intent ? db.prepare(people).get(intent.to) : undefined);
-        if (result.changed) db.prepare(update).run(JSON.stringify(result.record), result.record.id, result.record.revision);
+        if (result.changed) db.prepare(update).run(JSON.stringify(result.record), result.record.revision, result.record.id, result.record.revision - Number(Boolean(intent)));
         if (result.email) enqueueOutboxSync(db, [result.email]);
         return result.record;
       }) : await db.transaction(async tx => {
         const result = apply(await res.locals.requireCurrentUserAsync(tx), (await tx.execute(lookup, [req.params.id])).rows[0],
           intent ? (await tx.execute(people, [intent.to])).rows[0] : undefined);
-        if (result.changed) await tx.execute(update, [JSON.stringify(result.record), result.record.id, result.record.revision]);
+        if (result.changed) await tx.execute(update, [JSON.stringify(result.record), result.record.revision, result.record.id, result.record.revision - Number(Boolean(intent))]);
         if (result.email) await enqueueOutboxAsync(tx, [result.email]);
         return result.record;
       });

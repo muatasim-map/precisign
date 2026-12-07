@@ -1,4 +1,4 @@
-import type { StaffRole, AccountDirectoryEntry, AccountRouteAccessUpdate, IAccountAdministrationRepository } from './repository';
+import type { EditableStaffRole, StaffRole, AccountDirectoryEntry, AccountRouteAccessUpdate, IAccountAdministrationRepository } from './repository';
 import type { AdminWorkDraft, Company, CompanyId, RequestRecord, UserProfile, ViewingScope, WorkflowConfig } from '../types/index';
 import { ApiError } from './apiTypes';
 import type { ApprovalInput, BootstrapData, DraftState, OverrideInput, ReasonInput, RequestActions, ResubmitInput, SubmitInput, VersionedRequest } from './apiTypes';
@@ -60,12 +60,27 @@ export class ApiPreciSignRepository implements IAccountAdministrationRepository,
   async assignAccessRoles(assignment: Parameters<NonNullable<IAccountAdministrationRepository['assignAccessRoles']>>[0]) {
     await this.call('/admin/access-roles/assignments', 'PUT', assignment);
   }
+  async setRequestAccess(id: string, userId: string, allowed: boolean, expectedRevision: number) {
+    await this.call(`/requests/${encodeURIComponent(id)}/access`, 'PUT', { userId, allowed, expectedRevision });
+  }
+  async getOrganization() {
+    return await this.call('/admin/organization') as import('../../../shared/types/organization').OrganizationSettings;
+  }
+  async saveOrganization(change: import('../../../shared/types/organization').OrganizationChange) {
+    await this.call(`/admin/organization/${change.kind}`, 'PUT', change.value);
+  }
+  async getEmailNotifications() {
+    return await this.call('/admin/email-notifications') as import('../../../shared/types/emailNotifications').EmailNotificationSettings;
+  }
+  async setEmailNotification(event: string, enabled: boolean) {
+    await this.call(`/admin/email-notifications/${encodeURIComponent(event)}`, 'PUT', { enabled });
+  }
   async listAccounts(): Promise<AccountDirectoryEntry[]> {
     const data = await this.call('/admin/accounts');
     if (!Array.isArray(data)) throw new ApiError(502, 'Invalid account directory response.', 'INVALID_RESPONSE');
     return data;
   }
-  async updateAccount(id: string, update: { name?: string; email?: string; isDisabled?: boolean; role?: StaffRole }) {
+  async updateAccount(id: string, update: { name?: string; email?: string; isDisabled?: boolean; role?: EditableStaffRole }) {
     await this.call(`/admin/accounts/${encodeURIComponent(id)}`, 'PATCH', update);
   }
   async updateGrants(id: string, companyIds: CompanyId[], formsByCompany: Partial<Record<CompanyId, string[]>>, access?: AccountRouteAccessUpdate) {

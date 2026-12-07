@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { RequestRecord } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { canConfigureSigningRoutes } from '../../utils/workflowAdministration';
-import { canAppearAsProcessor, hasReadHandoff, processorTaskLabels } from '../../../../shared/utils/processorHandoff';
+import { canAppearAsProcessor, canReassignProcessorTask, processorTaskLabels } from '../../../../shared/utils/processorHandoff';
 
 export function ProcessorReviewDetails({ request }: { request: RequestRecord }) {
   const { currentUser, users, reassignProcessor, readOnly } = useApp();
@@ -13,22 +13,22 @@ export function ProcessorReviewDetails({ request }: { request: RequestRecord }) 
   const tasks = request.processorHandoff ?? [];
   const labels = processorTaskLabels(request.formType);
   const choices = assignment ? users.filter(user => canAppearAsProcessor(user, request.companyId, request.formType, assignment.taskId) &&
-    !tasks.find(task => task.taskId === assignment.taskId)?.userIds.includes(user.id)) : [];
+    !request.revokedReaderIds?.includes(user.id) && !tasks.find(task => task.taskId === assignment.taskId)?.userIds.includes(user.id)) : [];
 
   const reassignments = canEdit ? request.processorReassignments?.length ?? 0 : 0;
   const when = (at: string) => new Date(at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
   return <details className="handoff-disclosure mt-1 text-xs">
     <summary className="py-1 font-semibold"><span>Details{reassignments > 0 && <span className="font-normal text-workspace-muted"> · {reassignments} {reassignments === 1 ? 'reassignment' : 'reassignments'}</span>}</span></summary>
-    <p className="handoff-enter mb-2 text-workspace-muted">Opened means the approved request was viewed. It doesn’t confirm payment or completion.</p>
+    {request.status === 'Approved' && <p className="handoff-enter mb-2 text-workspace-muted">Opened means the approved request was viewed. It doesn’t confirm payment or completion.</p>}
     <ul className="space-y-2">
       {tasks.flatMap(task => task.userIds.map(id => {
         const read = request.processorReads?.find(item => item.userId === id && item.version === request.documentVersion);
         const name = read?.name ?? users.find(user => user.id === id)?.name ?? 'Unavailable employee';
         return <li key={task.taskId + '/' + id}>
           {name} · {labels[task.taskId]}
-          <span className="block tabular-nums text-workspace-muted">{read ? <>Opened <time dateTime={read.at}>{when(read.at)}</time></> : 'Not opened yet'}</span>
-          {canEdit && !hasReadHandoff(request, id) && <button type="button" disabled={pending} className="preci-link min-h-8" onClick={() => { setError(''); setAssignment({ taskId: task.taskId, from: id }); }}>Reassign {name}</button>}
+          <span className="block tabular-nums text-workspace-muted">{read ? <>Opened <time dateTime={read.at}>{when(read.at)}</time></> : request.status === 'Approved' ? 'Not opened yet' : 'Awaiting approval'}</span>
+          {canEdit && canReassignProcessorTask(request, task.taskId, id) && <button type="button" disabled={pending} className="preci-link min-h-8" onClick={() => { setError(''); setAssignment({ taskId: task.taskId, from: id }); }}>Reassign {name}</button>}
         </li>;
       }))}
     </ul>

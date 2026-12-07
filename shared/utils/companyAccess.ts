@@ -18,6 +18,7 @@ import {
   */
 export function canUserAccessCompany(user: UserProfile, companyId: CompanyId): boolean {
   if (!user) return false;
+  if (user.isSuperAdmin) return true;
   if (user.companyGrants !== undefined) return user.companyGrants.includes(companyId);
   // Group Admins, Directors, and General Managers have cross-company group authorization
   if (user.isGroupAdmin || user.role === 'Director' || user.role === 'General Manager') {

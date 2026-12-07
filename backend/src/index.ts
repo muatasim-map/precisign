@@ -44,6 +44,7 @@ if (trustProxyEnv !== undefined) {
 const app = await createApp(db, { origin, secureCookies: production, loginLimit, autoStartWorker: true, trustProxy }, createAttachmentStorage());
 const shutdown = (server: any) => () => {
   (app as any).outboxProcessor?.stop();
+  (app as any).accountOutboxProcessor?.stop();
   server.close(() => { db.close(); process.exit(0); });
 };
 if (production) {

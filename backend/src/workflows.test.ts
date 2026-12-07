@@ -20,6 +20,8 @@ test('workflow administration validates authority, approvers, revisions and immu
  const save=(actor:number,workflow:any=wf,expectedVersion=0)=>fetch(base+'/workflows/PEW/Admin%20Work%20Request',{method:'PUT',headers:{Origin:'http://localhost:3000',Cookie:cookies[actor],'Content-Type':'application/json'},body:JSON.stringify({expectedVersion,workflow})});
  try{
   for(const actor of [0,1])assert.equal((await save(actor)).status,403);
+  assert.equal((await save(2)).status,403);
+  db.prepare('UPDATE users SET route_rights=? WHERE id=?').run(JSON.stringify({ PEW: { companyAdmin: true } }), ids[2]);
   assert.equal((await save(2,{...wf,stages:[]})).status,400);
   assert.equal((await save(2,{...wf,formType:'Payment Request'})).status,400);
   assert.equal((await save(2,{...wf,stages:wf.stages.map(s=>({...s,assignedUserId:'missing'}))})).status,400);
@@ -31,6 +33,8 @@ test('workflow administration validates authority, approvers, revisions and immu
   assert.equal((await save(2,{...wf,stages:wf.stages.map(s=>({...s,assignedUserId:undefined}))},2)).status,400);
   const groupId=await provisionUser(db,{email:'group@example.test',name:'Group Admin',role:'HR',department:'Test',companyId:'PEW',isGroupAdmin:true},'Synthetic-test-password-123');
   cookies.push(`precisign_session=${createSession(db,groupId)}`);
+  assert.equal((await save(3,wf,2)).status,403);
+  db.prepare('UPDATE users SET route_rights=? WHERE id=?').run(JSON.stringify({ PEW: { companyAdmin: true } }), groupId);
   assert.equal((await save(3,wf,2)).status,200);
   db.exec("CREATE TRIGGER wf_fail BEFORE UPDATE ON workflows BEGIN SELECT RAISE(ABORT,'failed'); END");
   assert.equal((await save(2,wf,3)).status,500);assert.equal(db.prepare('SELECT version FROM workflows').get()!.version,3);
@@ -59,11 +63,15 @@ test('workflow company grants control settings, participants and saved snapshots
  const make=(companyId:string, backup?:string) => ({...INITIAL_WORKFLOWS[0],id:`wf-${companyId}`,companyId,formType:'IT Request',version:0,processingUserIds:[],stages:[{...INITIAL_WORKFLOWS[0].stages.at(-1),stageNumber:1,assignedUserId:ids[2],assignedRole:'Admin',backupSignerIds:backup?[backup]:[]}]});
  const save=(actor:number,wf:any,expectedVersion=0) => fetch(`${base}/workflows/${wf.companyId}/IT%20Request`,{method:'PUT',headers:{Origin:origin,Cookie:cookies[actor],'Content-Type':'application/json'},body:JSON.stringify({expectedVersion,workflow:wf})});
  try {
+  const delegate = db.prepare('UPDATE users SET route_rights=? WHERE id=?');
+  delegate.run(JSON.stringify({ PEW: { companyAdmin: true } }), ids[1]);
+  delegate.run(JSON.stringify(Object.fromEntries(['PEW','ICCL','FSG'].map(company => [company, { companyAdmin: true }]))), ids[0]);
   assert.equal((await save(1,make('ICCL',ids[3]))).status,403);
   assert.equal((await save(5,make('ICCL',ids[3]))).status,200);
   db.prepare("UPDATE account_access SET company_grants='[\"PEW\"]' WHERE user_id=?").run(ids[5]);
-  assert.equal((await save(5,make('FSG',ids[3]))).status,403);
+  assert.equal((await save(5,make('FSG',ids[3]))).status,200);
   db.prepare('DELETE FROM workflows WHERE company_id=? AND form_type=?').run('ICCL','IT Request');
+  db.prepare('DELETE FROM workflows WHERE company_id=? AND form_type=?').run('FSG','IT Request');
   assert.equal((await save(0,make('ICCL',ids[4]))).status,400);
   assert.equal((await save(0,{...make('ICCL',ids[3]),processingUserIds:[ids[4]]})).status,400);
   assert.equal((await save(0,{...make('ICCL',ids[3]),stages:[{...make('ICCL').stages[0],assignedUserId:ids[4]}]})).status,400);

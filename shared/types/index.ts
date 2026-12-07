@@ -41,6 +41,7 @@ export interface CompanyRoleAssignment {
 
 export interface RouteAccessRights {
   companyAdmin?: boolean;
+  allFormsFinalApprover?: boolean;
   submission?: false | { excludedForms: string[] };
   signerSteps?: Record<string, string[]>;
   processorTasks?: Record<string, string[]>;
@@ -223,7 +224,7 @@ export interface ApprovalHistoryItem {
   actionByUserId: string;
   actionByName: string;
   actionByRole: string;
-  action: 'Evaluation Updated' | 'Submitted' | 'Approved' | 'Returned for Correction' | 'Rejected' | 'Director Override' | 'Route Completed' | 'Cancelled' | 'Signer Replacement Proposed' | 'Signer Replaced' | 'Replacement Declined';
+  action: 'Evaluation Updated' | 'Submitted' | 'Approved' | 'Returned for Correction' | 'Rejected' | 'Director Override' | 'Route Completed' | 'Cancelled' | 'Signer Replacement Proposed' | 'Replacement Accepted' | 'Signer Replaced' | 'Replacement Declined';
   dateTime: string;
   comments?: string;
   version: number;
@@ -289,7 +290,9 @@ export interface RequestRecord {
   omittedSigningSteps?: string[];
   processing?: { itWork?: ProcessingMilestone; payment?: ProcessingMilestone; adminWork?: ProcessingMilestone; expenseSettlement?: ProcessingMilestone; cashPayout?: ProcessingMilestone; cashReceipt?: ProcessingMilestone; cashReceiptWaiver?: ProcessingMilestone };
   formerSignerIds?: string[];
-  pendingReplacement?: { stageId: string; oldUserId: string; newUserId: string; reason: string; proposedBy: string };
+  grantedReaderIds?: string[];
+  revokedReaderIds?: string[];
+  pendingReplacement?: { stageId: string; oldUserId: string; newUserId: string; reason: string; proposedBy: string; accepted?: boolean };
   id: string;
   displayId?: string;
   emailNote?: string;

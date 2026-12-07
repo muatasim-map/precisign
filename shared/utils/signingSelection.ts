@@ -1,5 +1,5 @@
 import type { UserProfile, WorkflowConfig, WorkflowStageConfig } from '../types';
-import { canAppearAsSigner } from './companyAccess';
+import { canBeAssignedApproval, canAppearAsSigner } from './companyAccess';
 import { resolveConfiguredSigner } from './workflowAdministration';
 
 export type FinalSignerChoice = { primaryId: string | null; secondaryIds: string[] };
@@ -15,15 +15,22 @@ export function isOptionalSigner(workflow: WorkflowConfig, stage: WorkflowStageC
 
 export function signerOptions(workflow: WorkflowConfig, stage: WorkflowStageConfig, users: UserProfile[], requesterId: string) {
   if (workflow.signerSelection === 'company-directory') {
-    return users.filter(person => person.id !== requesterId && canAppearAsSigner(person, workflow.companyId, workflow.formType, stage.id));
+    return users.filter(person => person.id !== requesterId && ((canAppearAsSigner(person, workflow.companyId, workflow.formType, stage.id)
+      && (stage.eligibleSignerIds === undefined || stage.assignedUserId === person.id || stage.eligibleSignerIds.includes(person.id)))
+      || (stage.isFinalApproval && person.routeRights?.[workflow.companyId]?.allFormsFinalApprover === true && canBeAssignedApproval(person, workflow.companyId))));
   }
   const primary = resolveConfiguredSigner(stage, users, workflow.companyId);
   const ids = new Set([primary?.id, ...(stage.eligibleSignerIds ?? [])]);
-  return users.filter(person => person.id !== requesterId && ids.has(person.id) && canAppearAsSigner(person, workflow.companyId, workflow.formType, stage.id));
+  return users.filter(person => person.id !== requesterId && (
+    (stage.isFinalApproval && person.routeRights?.[workflow.companyId]?.allFormsFinalApprover === true
+      && canBeAssignedApproval(person, workflow.companyId))
+    || (ids.has(person.id) && canAppearAsSigner(person, workflow.companyId, workflow.formType, stage.id))
+  ));
 }
 
 export function secondarySignerOptions(workflow: WorkflowConfig, stage: WorkflowStageConfig, users: UserProfile[], excludedIds: Set<string>) {
-  return users.filter(person => !excludedIds.has(person.id) && (workflow.signerSelection === 'company-directory' || stage.backupSignerIds?.includes(person.id))
+  return users.filter(person => !excludedIds.has(person.id) && (stage.backupSignerIds?.includes(person.id)
+    || (workflow.signerSelection === 'company-directory' && (stage.eligibleSignerIds === undefined || stage.eligibleSignerIds.includes(person.id))))
     && canAppearAsSigner(person, workflow.companyId, workflow.formType, stage.id));
 }
 

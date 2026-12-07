@@ -61,6 +61,7 @@ export async function registerAccount(
     mustChangePassword?: boolean;
     role?: 'Employee' | 'Admin' | 'IT' | 'Finance';
     requireSuperAdmin?: (() => void) | ((tx: AsyncQueryConnection) => Promise<void>);
+    signupNotification?: { origin: string; now: number };
   }
 ) {
   fields(input, ['name', 'email', 'department', 'password', 'signatureDataUrl', 'jobTitle']);
@@ -81,6 +82,13 @@ export async function registerAccount(
   const storedRole = role === 'Employee' ? 'Admin' : role;
   const roleOverride = role === 'Employee' ? 'Employee' : null;
   const mustChange = options?.mustChangePassword ? 1 : 0;
+  const notification = options?.signupNotification;
+  const notificationSql = `INSERT INTO account_email_outbox
+    (id,request_id,event_type,recipient_user_id,recipient_email,recipient_name,subject,payload_json,idempotency_key,status,next_attempt_at,created_at)
+    SELECT lower(hex(randomblob(16))), ?, 'ACCOUNT_CREATED', id, notification_email, name,
+      'New PreciSign account', ?, 'precisign/account-created/' || ? || '/' || id, 'pending', ?, ?
+    FROM account_profiles WHERE is_super_admin=1 AND COALESCE(is_disabled,0)=0`;
+  const notificationArgs = notification ? [id, JSON.stringify({ name, email, department, jobTitle, portalUrl: `${notification.origin}/settings/users` }), id, notification.now, notification.now] : [];
   if ('prepare' in db) transaction(db, () => {
     if (options?.requireSuperAdmin) {
       (options.requireSuperAdmin as () => void)();
@@ -94,6 +102,7 @@ export async function registerAccount(
     if (typeof signature === 'string') {
       db.prepare('INSERT INTO user_signatures VALUES (?, ?, ?)').run(id, signature, name);
     }
+    if (notification) db.prepare(notificationSql).run(...notificationArgs);
   });
   else await db.transaction(async tx => {
     if (options?.requireSuperAdmin) {
@@ -105,6 +114,7 @@ export async function registerAccount(
     await tx.execute("INSERT INTO account_access (user_id,role_override,must_change_password) VALUES (?,?,?)", [id, roleOverride, mustChange]);
     await tx.execute("INSERT INTO company_access_roles SELECT ?, id, '[]' FROM companies", [id]);
     if (typeof signature === 'string') await tx.execute('INSERT INTO user_signatures VALUES (?, ?, ?)', [id, signature, name]);
+    if (notification) await tx.execute(notificationSql, notificationArgs);
   });
   return { id, email, name, department, role };
 }

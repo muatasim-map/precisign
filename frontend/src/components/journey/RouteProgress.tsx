@@ -30,8 +30,10 @@ export function signingProgress(request: RequestRecord, userId?: string) {
     const waiting = name ? `Waiting for ${name}` : 'Waiting for a signer';
     headline = current?.isAssignedToCurrentUser ? 'Your signature is next' : waiting;
     if (userId && request.pendingReplacement?.newUserId === userId) {
-      headline = 'Respond to the final approver assignment';
-      detail = `${waiting}. The current assignment stays in place until you accept.`;
+      const accepted = request.pendingReplacement.accepted;
+      headline = accepted ? 'You can sign now as final approver' : 'Respond to the final approver assignment';
+      detail = accepted ? 'Either approver can sign. The first signature closes the final step.'
+        : `${waiting}. The current approver can still sign.`;
     } else if (userId && final?.assignedUserId === userId) {
       if (final.status === 'Approved') {
         if (request.formData.rnd && request.status === 'Pending Approval') {

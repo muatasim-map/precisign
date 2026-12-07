@@ -129,7 +129,24 @@ export function approveRequestStage(params: {
   comment?: string;
   signatureDataUrl?: string;
 }): { success: boolean; error?: string; updatedRequest?: RequestRecord } {
-  const { request, actingUser, comment, signatureDataUrl } = params;
+  const { actingUser, comment, signatureDataUrl } = params;
+  let { request } = params;
+  const replacement = request.pendingReplacement;
+  const finalStep = request.approvalSteps.at(-1);
+  if (replacement && finalStep?.stageId === replacement.stageId && finalStep.assignedUserId === replacement.oldUserId
+    && (actingUser.id === replacement.oldUserId || (replacement.accepted && actingUser.id === replacement.newUserId))) {
+    const replacementWon = actingUser.id === replacement.newUserId;
+    const previousSigner = replacementWon ? replacement.oldUserId : replacement.newUserId;
+    request = {
+      ...request,
+      pendingReplacement: undefined,
+      formerSignerIds: [...new Set([...(request.formerSignerIds ?? []), previousSigner])],
+      finalApproverName: replacementWon ? actingUser.name : request.finalApproverName,
+      approvalSteps: replacementWon ? request.approvalSteps.map(step => step === finalStep
+        ? { ...step, primarySignerId: step.primarySignerId ?? replacement.oldUserId, assignedUserId: actingUser.id, assignedUserName: actingUser.name, assignedRole: actingUser.role }
+        : step) : request.approvalSteps,
+    };
+  }
 
   // 1. Allowed workflow state
   if (request.status !== 'Pending Approval') {
@@ -159,7 +176,7 @@ export function approveRequestStage(params: {
   }
 
   // 4. Prevent self approval check
-  if ((request.workflowConfig?.preventSelfApproval || actingUser.role === 'Director') && request.requesterId === actingUser.id) {
+  if (request.requesterId === actingUser.id) {
     return {
       success: false,
       error: 'Self-approval is prohibited by organization policy.',

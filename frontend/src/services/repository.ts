@@ -60,6 +60,7 @@ export interface IPreciSignRepository {
 
 /** Account administration exists only in the connected application. */
 export type StaffRole = 'Employee' | 'Admin' | 'IT' | 'Finance';
+export type EditableStaffRole = StaffRole | 'Director';
 
 export type AccountRouteAccessUpdate = Pick<UserProfile, 'jobTitle' | 'routeRights'>;
 
@@ -88,8 +89,12 @@ export interface IAccountAdministrationRepository extends IPreciSignRepository {
   assignAccessRoles?(assignment: import('../types').CompanyRoleAssignment): Promise<void>;
   listCompanyBranding(): Promise<Company[]>;
   updateCompanyLogo(id: CompanyId, logoDataUrl: string | null): Promise<string | null>;
+  getOrganization?(): Promise<import('../../../shared/types/organization').OrganizationSettings>;
+  saveOrganization?(change: import('../../../shared/types/organization').OrganizationChange): Promise<void>;
+  getEmailNotifications?(): Promise<import('../../../shared/types/emailNotifications').EmailNotificationSettings>;
+  setEmailNotification?(event: string, enabled: boolean): Promise<void>;
   listAccounts(): Promise<AccountDirectoryEntry[]>;
-  updateAccount(id: string, update: { name?: string; email?: string; isDisabled?: boolean; role?: StaffRole }): Promise<void>;
+  updateAccount(id: string, update: { name?: string; email?: string; isDisabled?: boolean; role?: EditableStaffRole }): Promise<void>;
   updateGrants(id: string, companyIds: CompanyId[], formsByCompany: Partial<Record<CompanyId, string[]>>, access?: AccountRouteAccessUpdate): Promise<void>;
   createResetLink(id: string): Promise<string>;
   registerUser?(details: { name: string; email: string; department: string; password: string; role?: StaffRole }): Promise<void>;

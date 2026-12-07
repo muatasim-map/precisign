@@ -4,7 +4,7 @@
 
 1. Confirm repository root, branch, HEAD, worktrees and dirty/untracked paths. Preserve existing edits.
 2. Start at the [codebase map](docs/navigation/feature-index.md). Find one feature row with the map search. Read the named symbol and closest test in bounded ranges. Follow imports or call sites as needed.
-3. Consult [PRECIROUTES_SPEC](docs/PRECIROUTES_SPEC.md) when changing business behavior; [PRE_PRODUCTION](docs/PRE_PRODUCTION.md) for pilot intent. These contain historical targets and implementation claims that can be stale. Code inspection establishes implemented behavior, not permission to redefine company policy. Resolve conflicts explicitly.
+3. For RBAC v2 or its migration, consult [RBAC_V2_HANDOFF](docs/RBAC_V2_HANDOFF.md) for agreed changes and unverified work. Consult [PRECIROUTES_SPEC](docs/PRECIROUTES_SPEC.md) when changing business behavior; [PRE_PRODUCTION](docs/PRE_PRODUCTION.md) for pilot intent. These contain historical targets and implementation claims that can be stale. Code inspection establishes implemented behavior, not permission to redefine company policy. Resolve conflicts explicitly.
 
 ## Architecture and boundaries
 
@@ -17,7 +17,7 @@ Keep component data access behind AppContext/repository contracts: `IPreciSignRe
 - A request belongs to a legal company; PEG is a viewing scope. Company access, permission to start a form, record visibility and authority to sign are separate. Explicit company/form grants take precedence; legacy profiles without explicit grants retain title/company fallbacks. Do not silently remove compatibility or broaden permissions.
 - Signing requires assignment and applicable company/state checks. The final assignee may sign early, leaving other stages open. Completion requires its signature, reason and applicable bypass authority; outstanding `mustSign` stages block it. Bypassed is never signed. `Approved` means signing complete, not payment/work fulfillment.
 - Account administration and staff titles do not confer signing authority. `directorOverrideAction`/`override` remain public legacy names for current final completion; `directorOverrideApprove` is a separate legacy helper referenced by tests. Preserve public contracts.
-- Backups are inactive until replacement. Replacement has three distinct branches in `shared/utils/routeReplacement.ts`: configured-backup activation (immediate via `canReplaceFinalApprover` to configured backups), final signer replacement outside backups (requires target acceptance, proposed by `canReplaceFinalApprover` or directory previous signer/requester), and intermediate signer replacement outside backups (immediate via `canAdministerWorkflows`: Director or group admin). Signed stages cannot be replaced. Requester-only correction creates a new document version and resets approvals.
+- Replacement rules are changing on RBAC v2. Check the current code and [RBAC_V2_HANDOFF](docs/RBAC_V2_HANDOFF.md) before editing; preserve signed stages, existing history and requester-only correction.
 - Preserve signature bytes, history, versions and immutable submitted company branding. Verify historical evidence and legacy fallbacks in source. Never fill missing historical images from current profiles.
 - Protect official paper-form text, typography, A4/print dimensions and signature positions, especially `frontend/src/components/document/AdminWorkRequestDocument.tsx`. Preserve the approval banner and existing form behavior. UI changes require task scope, not an unsolicited rebuild.
 

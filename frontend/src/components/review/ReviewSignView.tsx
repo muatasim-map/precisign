@@ -1,3 +1,4 @@
+import { ProcessorReviewDetails } from './ProcessorReviewDetails';
 import { assignedProcessorIds, processorTaskLabels } from '../../../../shared/utils/processorHandoff';
 import { toast } from '../common/Toaster';
 import { useSlidingPill } from '../common/useSlidingPill';
@@ -8,8 +9,8 @@ import { RndEvaluationPanel } from '../rnd/RndEvaluationPanel';
 import React, { useState, useRef, useEffect } from 'react';
 import { ApiError } from '../../services/apiTypes';
 import { captureFrontendError } from '../../services/sentry';
-import { canAdministerWorkflows } from '../../utils/workflowAdministration';
-import { canCompleteWithOutstandingSteps, canProposeFinalReplacement, configuredReplacementIds, usesConfiguredBackups } from '../../../../shared/utils/routeReplacement';
+import { canConfigureSigningRoutes } from '../../utils/workflowAdministration';
+import { canCompleteWithOutstandingSteps, canProposeFinalReplacement, canChooseReplacement, usesConfiguredBackups } from '../../../../shared/utils/routeReplacement';
 import { canBeAssignedApproval, canUserAccessCompany } from '../../utils/companyAccess';
 import { needsProcessingAction } from '../../utils/routeProcessing';
 import { useApp, useUnsavedWork } from '../../context/AppContext';
@@ -68,6 +69,7 @@ export const ReviewSignView: React.FC = () => {
     cancelRoute,
     replaceSigner,
     acceptReplacement,
+    setRequestAccess,
     readLatestRoute,
     downloadDocumentPdf,
     downloadAttachment,
@@ -83,6 +85,9 @@ export const ReviewSignView: React.FC = () => {
   // Find active request
   const request = companyRequests.find((r) => r.id === selectedRequestId);
 
+  const [accessUserId, setAccessUserId] = useState('');
+  const [accessFeedback, setAccessFeedback] = useState('');
+  const [savingAccess, setSavingAccess] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<number>(request ? request.documentVersion : 1);
   const [receiptError, setReceiptError] = useState('');
   const [downloadStatus, setDownloadStatus] = useState<Record<string, 'busy' | 'done' | undefined>>({});
@@ -149,7 +154,7 @@ export const ReviewSignView: React.FC = () => {
   const completionRecordTime = useRef<string | null>(null);
   const [mobileViewTab, setMobileViewTab] = useState<'document' | 'sidebar'>(() => {
     const canCorrect = request?.status === 'Returned for Correction' && request.requesterId === currentUser.id;
-    const canRespond = request?.status === 'Pending Approval' && request.pendingReplacement?.newUserId === currentUser.id;
+    const canRespond = request?.status === 'Pending Approval' && !request.pendingReplacement?.accepted && request.pendingReplacement?.newUserId === currentUser.id;
     return request && (canCorrect || canRespond || needsProcessingAction(request, currentUser)) ? 'sidebar' : 'document';
   });
 
@@ -201,23 +206,22 @@ export const ReviewSignView: React.FC = () => {
   const isFinalApprover = request.approvalSteps.at(-1)?.assignedUserId === currentUser.id;
   const finalAlreadySigned = request.approvalSteps.at(-1)?.status === 'Approved';
   const isReturned = request.status === 'Returned for Correction';
-  const canSign = request.status === 'Pending Approval' && !isRequester && !(isFinalApprover && finalAlreadySigned) && (isAssignedApprover || (isFinalApprover && !finalAlreadySigned));
+  const canSignAsReplacement = request.pendingReplacement?.accepted && request.pendingReplacement.newUserId === currentUser.id;
+  const canSign = request.status === 'Pending Approval' && !isRequester && !(isFinalApprover && finalAlreadySigned) && (isAssignedApprover || (isFinalApprover && !finalAlreadySigned) || canSignAsReplacement);
   const configuredBackups = usesConfiguredBackups(request) && request.workflowConfig.signerSelection !== 'company-directory';
   const replacementCandidates = replacementStage ? users.filter(user =>
-    user.id !== request.requesterId && canBeAssignedApproval(user, request.companyId) &&
-    !request.approvalSteps.some(step => step.assignedUserId === user.id) &&
-    (!configuredBackups || configuredReplacementIds(request, replacementStage).includes(user.id))
+    canChooseReplacement(request, replacementStage, user) && request.pendingReplacement?.newUserId !== user.id
   ) : [];
   const replaceableSteps = request.approvalSteps.filter((step, index) =>
     !['Approved', 'Bypassed', 'Rejected'].includes(step.status) &&
-    (index === request.approvalSteps.length - 1 ? canProposeFinalReplacement(request, currentUser) : canAdministerWorkflows(currentUser))
+    (index === request.approvalSteps.length - 1 ? canProposeFinalReplacement(request, currentUser) : canConfigureSigningRoutes(currentUser, request.companyId))
   );
   const onLatestVersion = selectedVersion === request.documentVersion;
   const outstanding = outstandingSigners(request);
   const canOverride = canOfferEarlyCompletion(request, currentUser.id);
   const canManageAfterSigning = finalAlreadySigned && !isRequester && request.status === 'Pending Approval'
     && canCompleteWithOutstandingSteps(request, currentUser.id);
-  const canRespond = request.status === 'Pending Approval' && request.pendingReplacement?.newUserId === currentUser.id;
+  const canRespond = request.status === 'Pending Approval' && !request.pendingReplacement?.accepted && request.pendingReplacement?.newUserId === currentUser.id;
   const canCorrect = isReturned && isRequester;
   const completionLabel = finalAlreadySigned ? 'Complete request' : 'Sign & complete';
   const companyName = INITIAL_COMPANIES.find(company => company.id === request.companyId)?.name ?? request.companyId;
@@ -379,7 +383,7 @@ export const ReviewSignView: React.FC = () => {
     if (result.success) {
       setSignatureReturn(value => value?.requestId === request.id ? null : value);
       setSigningRemark('');
-      setActionSuccess(isFinalApprover && outstanding.length ? 'You signed. The request stays open for the other signers.' : 'Signature saved.');
+      setActionSuccess((isFinalApprover || canSignAsReplacement) && outstanding.length ? 'You signed. The request stays open for the other signers.' : 'Signature saved.');
       setTimeout(() => setActionSuccess(null), 3500);
     } else {
       setActionError(result.error || 'Couldn’t record your signature. Refresh the request and try again.');
@@ -530,9 +534,49 @@ export const ReviewSignView: React.FC = () => {
             const where = [...new Set((request.processorHandoff ?? []).map(task => labels[task.taskId]).filter(Boolean))].join(' & ') || 'the assigned people';
             return <p className="text-sm text-slate-700"><strong className="text-[#192B3C]">Signing is complete.</strong> Sent to {where} · {opened ? `opened by ${opened} of ${people.length}` : 'not opened yet'}. Payment and fulfilment are tracked separately.</p>;
           })()}
-          {request.status === 'Pending Approval' && request.pendingReplacement && <p className="text-sm text-slate-700"><strong className="text-[#192B3C]">Final signer replacement pending.</strong> {canRespond ? 'Your response is needed.' : 'The current signer stays assigned until acceptance.'}</p>}
+          {request.status === 'Pending Approval' && request.pendingReplacement && <p className="text-sm text-slate-700"><strong className="text-[#192B3C]">Final signer replacement pending.</strong> {canRespond ? 'Your response is needed.' : request.pendingReplacement.accepted ? 'Either approver can sign. The first signature closes this step.' : 'The current approver can still sign.'}</p>}
         </div>
       </header>
+      {onLatestVersion && connectedMode && canConfigureSigningRoutes(currentUser, request.companyId)
+        && (request.status === 'Pending Approval' || request.status === 'Returned for Correction')
+        && !!request.processorHandoff?.length && (
+          <section className="no-print rounded-xl border border-slate-200 bg-white p-4">
+            <h2 className="font-semibold">Upcoming processing assignments</h2>
+            <ProcessorReviewDetails key={request.id} request={request} />
+          </section>
+        )}
+      {setRequestAccess && <details className="no-print rounded-xl border border-slate-200 bg-white p-4">
+        <summary className="cursor-pointer font-semibold">Manage request access</summary>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          <label className="grid gap-1 text-sm">
+            Employee
+            <select className="workspace-control min-h-10 px-2" value={accessUserId} disabled={savingAccess}
+              onChange={event => { setAccessUserId(event.target.value); setAccessFeedback(''); }}>
+              <option value="">Select an employee</option>
+              {users.filter(user => !user.isSuperAdmin && canUserAccessCompany(user, request.companyId)).map(user => <option key={user.id} value={user.id}>{user.name} · {user.email}</option>)}
+            </select>
+          </label>
+          {[true, false].map(allowed => <button key={String(allowed)} type="button" className="workspace-control min-h-10 px-3"
+            disabled={!accessUserId || savingAccess} onClick={async () => {
+              setSavingAccess(true);
+              setAccessFeedback('');
+              try {
+                await setRequestAccess(request.id, accessUserId, allowed);
+                setAccessFeedback(allowed ? 'View access granted.' : 'View access revoked.');
+              } catch (error) {
+                setAccessFeedback(error instanceof Error ? error.message : 'Could not update request access.');
+              } finally {
+                setSavingAccess(false);
+              }
+            }}>{allowed ? 'Grant view access' : 'Revoke access'}</button>)}
+        </div>
+        {accessUserId && <p className="mt-2 text-sm text-slate-600">
+          {request.revokedReaderIds?.includes(accessUserId) ? 'Access revoked for this request.'
+            : request.grantedReaderIds?.includes(accessUserId) ? 'View access granted for this request.'
+            : 'Access follows this employee’s participation in the request.'}
+        </p>}
+        <p role="status" className="mt-2 text-sm">{accessFeedback}</p>
+      </details>}
 
       {/* Mobile Tab Switcher */}
       <div ref={reviewToggle.group} role="group" aria-label="Review view" className="seg-group no-print sticky top-16 z-20 flex rounded-lg border border-slate-200 bg-white p-1 text-xs shadow-sm lg:hidden">
@@ -743,7 +787,7 @@ export const ReviewSignView: React.FC = () => {
                   </button>
                 </div>
               )}
-              {isFinalApprover && outstanding.length > 0 && <p className="text-xs leading-relaxed text-workspace-muted">
+              {(isFinalApprover || canSignAsReplacement) && outstanding.length > 0 && <p className="text-xs leading-relaxed text-workspace-muted">
                 {finalAlreadySigned ? 'Your signature is saved. The other signers can still sign.'
                   : 'You can sign now. The request stays open for the other signers.'}
                 {canOverride && ' To finish early, give a reason for bypassing their signatures.'}
@@ -758,9 +802,9 @@ export const ReviewSignView: React.FC = () => {
               </button>}
               {canOverride && <button type="button" onClick={() => openAction('override')} className={`${finalAlreadySigned ? 'workspace-primary min-h-11 shadow-sm' : 'workspace-control min-h-10'} w-full px-3 text-xs font-semibold`}>{completionLabel}</button>}
               <div className="flex flex-wrap gap-2 pt-1">
-                {(isFinalApprover || request.workflowConfig.stages[request.currentStageIndex]?.canReturnForCorrection) &&
+                {(isFinalApprover || (isAssignedApprover && request.workflowConfig.stages[request.currentStageIndex]?.canReturnForCorrection)) &&
                   <button type="button" className="workspace-control min-h-10 px-3 text-xs font-semibold text-amber-900 border-amber-300 bg-amber-50/60 hover:bg-amber-100/80" onClick={() => openAction('return')}>Request corrections</button>}
-                {(isFinalApprover || request.workflowConfig.stages[request.currentStageIndex]?.canReject) &&
+                {(isFinalApprover || (isAssignedApprover && request.workflowConfig.stages[request.currentStageIndex]?.canReject)) &&
                   <button type="button" className="workspace-control min-h-10 px-3 text-xs font-semibold text-rose-800 border-rose-300 bg-rose-50/60 hover:bg-rose-100/80" onClick={() => openAction('reject')}>Reject request</button>}
               </div>
             </div> : request.status !== 'Approved' ? (
@@ -818,7 +862,7 @@ export const ReviewSignView: React.FC = () => {
               }}>{accept ? 'Accept assignment' : 'Decline'}</button>)}
             </div>
           </div>}
-          {onLatestVersion && request.status === 'Pending Approval' && (canProposeFinalReplacement(request, currentUser) || (!configuredBackups && canAdministerWorkflows(currentUser))) &&
+          {onLatestVersion && request.status === 'Pending Approval' && (canProposeFinalReplacement(request, currentUser) || (!configuredBackups && canConfigureSigningRoutes(currentUser, request.companyId))) &&
             <details className="workspace-panel rounded-xl border border-slate-200 bg-white p-4 text-sm shadow-xs group [&_summary::-webkit-details-marker]:hidden">
               <summary className="cursor-pointer list-none flex items-center justify-between font-semibold text-slate-800 hover:text-workspace-teal">
                 <div className="flex items-center gap-2">
@@ -832,15 +876,18 @@ export const ReviewSignView: React.FC = () => {
                 </span>
               </summary>
               <div className="mt-3.5 space-y-3 pt-3 border-t border-slate-100">
-                {request.pendingReplacement ? <p>Waiting for the proposed final approver to accept. The current approver is still assigned.</p>
+                {request.pendingReplacement && <p>{request.pendingReplacement.accepted
+                  ? 'Either approver can sign. A route admin can change the proposed replacement before either signs.'
+                  : 'The current approver can still sign. A route admin can change the proposed replacement.'}</p>}
+                {request.pendingReplacement && !canConfigureSigningRoutes(currentUser, request.companyId) ? null
                   : replaceableSteps.length === 0 ? <p className="text-workspace-muted">No unsigned steps are available to replace.</p> : <>
                     <p className="text-xs text-workspace-muted">{configuredBackups
-                      ? 'Choose a saved backup or restore the primary signer. The assignment changes as soon as you save.'
+                      ? 'Choose a saved backup or restore the primary signer. A final approver must accept the assignment before signing.'
                       : 'Other replacements take effect immediately. A new final approver must accept first.'}</p>
                     <label className="block">Signer to replace
                       <select className="workspace-control mt-1 block min-h-10 w-full px-2" value={replacementStage} onChange={e => { setReplacementStage(e.target.value); setReplacementUser(''); }}>
                         <option value="">Choose a signer</option>
-                        {replaceableSteps.map(step => <option key={step.stageId} value={step.stageId}>{step.assignedUserName} · {step.stageName}</option>)}
+                        {replaceableSteps.filter(step => !request.pendingReplacement || step.stageId === request.pendingReplacement.stageId).map(step => <option key={step.stageId} value={step.stageId}>{step.assignedUserName} · {step.stageName}</option>)}
                       </select>
                     </label>
                     <label className="block">{configuredBackups ? 'Backup or original signer' : 'Replacement'}
@@ -863,8 +910,8 @@ export const ReviewSignView: React.FC = () => {
                         setReplacementReason('');
                         setReplacementStage('');
                         setReplacementUser('');
-                        setActionSuccess(configuredBackups ? 'Signer replaced. The change is in the request history.' : 'Replacement saved. Check the request history for its status.');
-                      }}>{configuredBackups ? 'Assign replacement' : 'Save replacement'}</button>
+                        setActionSuccess('Replacement saved. Check the request history for its status.');
+                      }}>Save replacement</button>
                   </>}
               </div>
             </details>}
@@ -969,7 +1016,7 @@ export const ReviewSignView: React.FC = () => {
             setSignatureReturn({ userId: currentUser.id, requestId: request.id, remark: signingRemark, updatedAt: request.updatedAt });
             openSignatureProfile();
           }}
-          reviewContext={{ version: request.documentVersion, responsibility: signatureAction === 'resubmit' ? 'Requester' : isFinalApprover ? 'Final approver' : currentStep?.stageName || 'Assigned signer' }}
+          reviewContext={{ version: request.documentVersion, responsibility: signatureAction === 'resubmit' ? 'Requester' : (isFinalApprover || canSignAsReplacement) ? 'Final approver' : currentStep?.stageName || 'Assigned signer' }}
           title={signatureAction === 'resubmit' ? 'Sign corrected request' : signatureAction === 'override' ? 'Sign & complete' : 'Approve & sign'}
           confirmLabel={signatureAction === 'override' ? 'Sign & complete' : 'Confirm & sign'}
           onConfirm={(signature) => handleSignatureConfirmation(signature, signatureAction === 'approve' ? signingRemark.trim() || undefined : undefined)}
