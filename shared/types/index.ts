@@ -112,6 +112,7 @@ export interface AdminWorkFormChecklist {
 }
 
 export interface AdministrativePaymentDetails {
+  reason?: import('../utils/adminRequestReasons').AdminRequestReason;
   documentDescription: string;
   payment?: {
     amount: string;
@@ -186,6 +187,7 @@ export interface WorkflowStageConfig {
 }
 
 export interface WorkflowConfig {
+  adminReasonRoutes?: import('../utils/adminRequestReasons').AdminReasonRoutes;
   signerSelection?: 'company-directory';
   allowFinalBypass?: boolean;
   allowCashReceiptWaiver?: boolean;

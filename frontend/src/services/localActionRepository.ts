@@ -8,6 +8,7 @@ import type { RequestRecord, UserProfile } from '../types/index';
 import { canUserAccessCompany, canUserStartForm } from '../utils/companyAccess';
 import { recordProcessing } from '../utils/routeProcessing';
 import { expenseEvidenceError, preservesExpenseReceipts } from '../utils/expenseEvidence';
+import { adminRequestReasons, isAdminRequestReason, resolveAdminReasonRoute } from '../../../shared/utils/adminRequestReasons';
 import { applySignerChoices } from '../utils/signingSelection';
 import type { DemoDataset } from '../data/showcaseData';
 
@@ -39,7 +40,16 @@ export class LocalActionRepository extends LocalStoragePreciSignRepository imple
       }
       const company = await this.getCompanyById(input.companyId);
       const users = await this.getUsers();
-      const selection = applySignerChoices(workflow, users, actor.id, input.signerChoices);
+      const reason = input.formData.administrativePayment?.reason;
+      if (workflow.adminReasonRoutes && !reason) throw new ApiError(400, 'Choose a request reason.');
+      let reasonRoute;
+      if (reason) {
+        if (!isAdminRequestReason(reason) || !workflow.adminReasonRoutes || !!input.formData.administrativePayment?.payment !== adminRequestReasons[reason].payment) {
+          throw new ApiError(400, 'Review the route and payment details for the selected reason.');
+        }
+        reasonRoute = resolveAdminReasonRoute(workflow, reason, users, actor.id, input.signerChoices, input.processorChoices);
+      }
+      const selection = reasonRoute ? { ...reasonRoute, error: undefined } : applySignerChoices(workflow, users, actor.id, input.signerChoices);
       if (!selection.workflow) throw new ApiError(400, selection.error);
       const voucher = input.formData.cashVoucher;
       if (input.formData.expenseClaim) {
@@ -52,7 +62,7 @@ export class LocalActionRepository extends LocalStoragePreciSignRepository imple
       const record = createNewRequestRecord({ id: `${input.companyId}-AW-${new Date().getFullYear()}-${crypto.randomUUID()}`, formType: input.formType,
         formData: { ...input.formData, companyId: input.companyId, companyName: company!.fullName, companyLogoDataUrl: company?.logoDataUrl, requesterId: actor.id, requesterName: actor.name },
         requester: actor, workflowConfig: selection.workflow, users, attachments: input.attachments, comment: input.comment, signatureDataUrl: input.signatureDataUrl });
-      const versioned: VersionedRequest = { ...record, omittedSigningSteps: selection.omittedSigningSteps, revision: 1 }; await this.createRequest(versioned); return versioned;
+      const versioned: VersionedRequest = { ...record, processorHandoff: reasonRoute?.handoff, omittedSigningSteps: selection.omittedSigningSteps, revision: 1 }; await this.createRequest(versioned); return versioned;
     });
   }
   private change(id: string, revision: number, compute: (request: RequestRecord, actor: UserProfile) => { success: boolean; error?: string; updatedRequest?: RequestRecord }) {

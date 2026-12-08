@@ -1,9 +1,11 @@
+import { adminRequestReasons, isAdminRequestReason, type AdminReasonRoutes, type AdminRequestReason } from '../../../../shared/utils/adminRequestReasons';
 import { PageHeader } from '../common/PageHeader';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, CircleCheck, Pencil, Plus, Route, Trash2, UserRound, Users } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
 import { useApp } from '../../context/AppContext';
 import type { CompanyId, UserProfile, WorkflowConfig, WorkflowStageConfig } from '../../types';
+import type { AccountDirectoryEntry, IAccountAdministrationRepository } from '../../services/repository';
 import { canAppearAsSigner, canBeAssignedApproval, canUserAccessCompany } from '../../utils/companyAccess';
 import { canConfigureSigningRoutes } from '../../utils/workflowAdministration';
 import { canJoinCompanyProcessingTeam } from '../../utils/routeProcessing';
@@ -29,22 +31,27 @@ type Selection = { company: CompanyId | ''; form: RouteForm; legacy: boolean };
 /** Eligibility problems show as soon as they exist; an empty step name waits until the admin tries to save. */
 const visibleIssues = (issues: StepIssues, afterSave: boolean): StepIssues => afterSave ? issues : { signer: issues.signer, backups: issues.backups };
 
-function PeoplePicker({ label, people, selected, onChange, exclude = [], describedBy, invalid, hideLegend }: {
-  hideLegend?: boolean; label: string; people: UserProfile[]; selected: string[]; exclude?: string[]; onChange: (ids: string[]) => void; describedBy?: string; invalid?: boolean;
+function PeoplePicker({ label, people, selected, onChange, exclude = [], describedBy, invalid, hideLegend, required, unavailable }: {
+  hideLegend?: boolean; label: string; people: Pick<UserProfile, 'id' | 'name' | 'email'>[]; selected: string[]; exclude?: string[]; onChange: (ids: string[]) => void; describedBy?: string; invalid?: boolean;
+  required?: boolean; unavailable?: (id: string) => string | undefined;
 }) {
   const [query, setQuery] = useState('');
-  const visible = people.filter(person => !exclude.includes(person.id) && person.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const search = query.trim().toLowerCase();
+  const visible = people.filter(person => !exclude.includes(person.id) && `${person.name} ${unavailable ? person.email : ''}`.toLowerCase().includes(search));
   return <fieldset className="min-w-0 space-y-2" aria-describedby={describedBy} aria-invalid={invalid || undefined}>
-    <legend className={hideLegend ? "sr-only" : "text-sm font-semibold"}>{label} <span className="text-xs font-normal text-workspace-muted">· Optional</span></legend>
+    <legend className={hideLegend ? "sr-only" : "text-sm font-semibold"}>{label}{!required && <span className="text-xs font-normal text-workspace-muted"> · Optional</span>}</legend>
     {people.length > 5 && <input type="search" aria-label={`Search ${label.toLowerCase()}`} placeholder="Find an employee…" className="workspace-control min-h-10 w-full px-3 text-sm"
       value={query} onChange={event => setQuery(event.target.value)} />}
     <div className={`space-y-1 rounded-lg border bg-white p-1.5 ${invalid ? 'border-rose-300' : 'border-workspace-line'} ${visible.length > 6 ? 'max-h-56 overflow-y-auto overscroll-contain' : ''}`}>
-      {visible.map(person =>
-        <label key={person.id} className="preci-form-option">
-          <input className="preci-check" type="checkbox" checked={selected.includes(person.id)}
+      {visible.map(person => {
+        const reason = unavailable?.(person.id);
+        const checked = selected.includes(person.id);
+        return <label key={person.id} className="preci-form-option">
+          <input className="preci-check" type="checkbox" checked={checked} disabled={!!reason && !checked}
             onChange={event => onChange(event.target.checked ? [...selected, person.id] : selected.filter(id => id !== person.id))} />
-          <span className="min-w-0 break-words">{person.name}</span>
-        </label>)}
+          <span className="min-w-0 break-words">{person.name}{unavailable && <span className="block text-xs text-workspace-muted">{person.email}</span>}{reason && <span className="block text-xs text-workspace-muted">{reason}</span>}</span>
+        </label>;
+      })}
       {visible.length === 0 && <p className="p-2 text-xs text-workspace-muted">No eligible employees match.</p>}
     </div>
     {selected.some(id => !people.some(person => person.id === id) || exclude.includes(id)) && <p className="text-xs text-rose-700">A saved selection is no longer available. <button type="button" className="preci-link" onClick={() => onChange(selected.filter(id => people.some(person => person.id === id) && !exclude.includes(id)))}>Remove unavailable selections</button></p>}
@@ -66,7 +73,7 @@ function DiscardPrompt({ message, onKeep, onDiscard }: { message: string; onKeep
   </section>;
 }
 
-export function WorkflowSettingsView() {
+export function WorkflowSettingsView({ administration }: { administration?: IAccountAdministrationRepository | null } = {}) {
   const { companies, currentUser, selectedScope, setUnsavedWork } = useApp();
   const [company, setCompany] = useState<CompanyId | ''>(selectedScope === 'PEG' ? '' : selectedScope);
   const [form, setForm] = useState<RouteForm>('Administrative & Payment Request');
@@ -99,7 +106,7 @@ export function WorkflowSettingsView() {
     </fieldset>
     {change && <DiscardPrompt message="Switching company or form discards the changes you have not saved." onKeep={() => setChange(null)} onDiscard={() => apply(change)} />}
     {legacy ? <LegacyWorkflowSettingsView /> : company && canConfigureSigningRoutes(currentUser, company)
-      ? <SigningRouteSection key={company + form} companyId={company} form={form} onDirty={setDirty} onPending={setPending} />
+      ? <SigningRouteSection key={company + form} companyId={company} form={form} administration={administration} onDirty={setDirty} onPending={setPending} />
       : <div className="workspace-panel"><EmptyState title="Choose a legal company" description="Pick a company above to set up who signs each form." /></div>}
     <section aria-labelledby="route-advanced" className="flex flex-wrap items-center justify-between gap-3 border-t border-workspace-line pt-5">
       <div><h2 id="route-advanced" className="text-sm font-semibold text-workspace-ink">Advanced</h2>
@@ -149,10 +156,10 @@ function RouteDiagram({ form, route, people, suggestion }: { form: RouteForm; ro
   </ol>;
 }
 
-function SigningRouteSection({ companyId, form, onDirty, onPending }: {
-  companyId: CompanyId; form: RouteForm; onDirty: (dirty: boolean) => void; onPending: (busy: boolean) => void;
+function SigningRouteSection({ companyId, form, administration, onDirty, onPending }: {
+  companyId: CompanyId; form: RouteForm; administration?: IAccountAdministrationRepository | null; onDirty: (dirty: boolean) => void; onPending: (busy: boolean) => void;
 }) {
-  const { workflows, users, companies, saveWorkflow, readOnly: connected } = useApp();
+  const { workflows, users, companies, saveWorkflow, currentUser, readOnly: connected } = useApp();
   const reduceMotion = useReducedMotion();
   const saved = workflows.find(route => route.companyId === companyId && route.formType === form);
   const company = companies.find(item => item.id === companyId);
@@ -184,7 +191,7 @@ function SigningRouteSection({ companyId, form, onDirty, onPending }: {
   const changes = useMemo(() => draft ? describeRouteChanges(form, base, draft, users) : [], [draft, base, form, users]);
   const conflict = editing && (saved?.version ?? 0) !== draft.version;
   const latestChanges = useMemo(() => draft && conflict ? describeRouteChanges(form, saved, draft, users) : [], [draft, conflict, saved, form, users]);
-  const dirty = editing && touched && (base ? changes.length > 0 : true);
+  const dirty = editing && touched && (!base || changes.length > 0);
   useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
   useEffect(() => () => onDirty(false), [onDirty]);
   const issues = useMemo(() => new Map((draft?.stages ?? []).map(step => [step.id, stepIssues(step, eligible.filter(person => canAppearAsSigner(person, companyId, form, step.id)), companyName)])), [draft, eligible, companyId, form, companyName]);
@@ -321,6 +328,8 @@ function SigningRouteSection({ companyId, form, onDirty, onPending }: {
       <div className="mt-4 space-y-3">{status}</div>
       {conflict && <ConflictPanel form={form} latest={saved} people={users} differences={latestChanges} onReconcile={reconcileWithLatest}
         onDiscard={() => { setDraft(routeDraft(companyId, form, saved)); setBase(saved); setTouched(false); setError(''); setFeedback('Loaded the latest saved route. Your earlier draft was discarded.'); }} />}
+      {form === 'Administrative & Payment Request' && (!connected || currentUser.isSuperAdmin) &&
+        <AdminReasonRouteSettings workflow={draft} people={users} administration={currentUser.isSuperAdmin ? administration : undefined} busy={busy} onChange={config => update({ ...draft, adminReasonRoutes: config })} />}
       <fieldset disabled={busy} className="mt-4 min-w-0">
         <legend className="sr-only">Signing steps</legend>
         <ol className="route-rail route-rail-edit">
@@ -360,7 +369,7 @@ function SigningRouteSection({ companyId, form, onDirty, onPending }: {
               <small>{handoffSummary(draft, users)}</small></span>
             <ChevronDown aria-hidden="true" className="route-accordion-chevron size-4" />
           </summary>
-          <ProcessorTaskSettings workflow={draft} users={users} onChange={update} />
+          {!draft.adminReasonRoutes && <ProcessorTaskSettings workflow={draft} users={users} onChange={update} />}
         </details>
       </fieldset>
     </section>
@@ -384,6 +393,80 @@ function SigningRouteSection({ companyId, form, onDirty, onPending }: {
       </section>}
     </aside>
   </div>;
+}
+
+function AdminReasonRouteSettings({ workflow, people, administration, busy, onChange }: {
+  workflow: WorkflowConfig; people: UserProfile[]; administration?: IAccountAdministrationRepository | null; busy: boolean; onChange: (config?: AdminReasonRoutes) => void;
+}) {
+  const [reason, setReason] = useState<AdminRequestReason>('exit-re-entry');
+  const [accounts, setAccounts] = useState<AccountDirectoryEntry[]>();
+  const [directoryError, setDirectoryError] = useState(false);
+  const [directoryRevision, setDirectoryRevision] = useState(0);
+  const config = workflow.adminReasonRoutes;
+  const enabled = Boolean(config);
+  useEffect(() => {
+    if (!enabled || !administration) return;
+    let active = true;
+    void administration.listAccounts().then(entries => {
+      if (active) { setAccounts(entries); setDirectoryError(false); }
+    }, () => { if (active) setDirectoryError(true); });
+    return () => { active = false; };
+  }, [administration, enabled, directoryRevision]);
+  const route = config?.reasons[reason];
+  const department = workflow.stages.find(stage => !stage.isFinalApproval);
+  const final = workflow.stages.at(-1);
+  const master = accounts?.map(account => ({ ...account, companyId: account.companyId!,
+    companyGrants: account.companyGrants ?? undefined, formGrants: account.formGrants ?? undefined,
+    initials: '', avatarColor: '',
+  })) ?? people;
+  const byId = new Map(master.map(person => [person.id, person]));
+  function unavailable(id: string, signer?: 'final' | 'department') {
+    const person = byId.get(id);
+    if (!person) return 'Account unavailable';
+    if ('isDisabled' in person && person.isDisabled) return 'Account disabled';
+    if (!canUserAccessCompany(person, workflow.companyId)) return `Needs ${workflow.companyId} company access`;
+    if (signer) {
+      const stage = signer === 'final' ? final : department;
+      if (!stage) return 'Add this signing step to the route first';
+      if (!canAppearAsSigner(person, workflow.companyId, workflow.formType, stage.id)) return 'Needs signing access for this step';
+    }
+  }
+  return <fieldset disabled={busy} className="mt-4 space-y-3 rounded-xl border border-workspace-line p-3">
+    <legend className="px-1 font-semibold">Administrative request reasons</legend>
+    <label className="flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={Boolean(config)} onChange={event => {
+        if (!event.target.checked) { onChange(); return; }
+        const reasons = Object.fromEntries(Object.entries(adminRequestReasons).map(([id, item]) => [id, {
+          department: [], ...(item.payment ? { payment: [] } : {}), ...(item.gro ? { gro: [] } : {}),
+        }])) as Partial<AdminReasonRoutes['reasons']> as AdminReasonRoutes['reasons'];
+        onChange({ final: [], reasons });
+      }} />
+      Use reason-based routing for this company
+    </label>
+    {config && route && <>
+      <p className="text-xs text-workspace-muted">Configure all eight reasons before saving. Select one department step and one final step in the signing route.</p>
+      {administration && <div className="flex flex-wrap items-center gap-3 text-sm">
+        <a className="preci-link" href="/settings/users" target="_blank" rel="noopener noreferrer">Open User Directory in a new tab</a>
+        <button type="button" className="preci-link" onClick={() => setDirectoryRevision(value => value + 1)}>Refresh employee list</button>
+        {directoryError && <p role="alert">The full directory could not be loaded. Refresh to try again.</p>}
+      </div>}
+      <PeoplePicker required label="Final approver pool for all reasons" people={master} unavailable={id => unavailable(id, 'final')} selected={config.final}
+        onChange={final => onChange({ ...config, final })} />
+      <label className="block text-sm font-medium">Reason to configure
+        <EditorSelect className="mt-1 block w-full" value={reason} onChange={event => {
+          if (isAdminRequestReason(event.target.value)) setReason(event.target.value);
+        }}>
+          {Object.entries(adminRequestReasons).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
+        </EditorSelect>
+      </label>
+      <PeoplePicker required label="Department signers" people={master} unavailable={id => unavailable(id, 'department')} selected={route.department}
+        onChange={department => onChange({ ...config, reasons: { ...config.reasons, [reason]: { ...route, department } } })} />
+      {adminRequestReasons[reason].payment && <PeoplePicker required label="Payment processor pool" people={master} unavailable={unavailable} selected={route.payment ?? []}
+        onChange={payment => onChange({ ...config, reasons: { ...config.reasons, [reason]: { ...route, payment } } })} />}
+      {adminRequestReasons[reason].gro && <PeoplePicker required label="GRO processor pool" people={master} unavailable={unavailable} selected={route.gro ?? []}
+        onChange={gro => onChange({ ...config, reasons: { ...config.reasons, [reason]: { ...route, gro } } })} />}
+    </>}
+  </fieldset>;
 }
 
 function ConflictPanel({ form, latest, people, differences, onReconcile, onDiscard }: {

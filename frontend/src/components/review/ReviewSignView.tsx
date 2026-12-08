@@ -1,3 +1,4 @@
+import { adminRequestReasons } from '../../../../shared/utils/adminRequestReasons';
 import { ProcessorReviewDetails } from './ProcessorReviewDetails';
 import { assignedProcessorIds, processorTaskLabels } from '../../../../shared/utils/processorHandoff';
 import { toast } from '../common/Toaster';
@@ -487,6 +488,7 @@ export const ReviewSignView: React.FC = () => {
             <span>Dashboard</span>
           </button>
 
+          {request.formData.administrativePayment?.reason && <p className="mb-1 text-xs font-semibold text-workspace-muted">{adminRequestReasons[request.formData.administrativePayment.reason]?.label}</p>}
           <h1 style={{ viewTransitionName: 'request-title' }} className="text-xl font-bold leading-tight tracking-tight text-[#192B3C] [overflow-wrap:anywhere] sm:text-3xl">{request.title || request.formType}</h1>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-700">
             <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -530,7 +532,7 @@ export const ReviewSignView: React.FC = () => {
             const people = assignedProcessorIds(request);
             if (!people.length) return <p className="text-sm text-slate-700"><strong className="text-[#192B3C]">Signing is complete.</strong></p>;
             const opened = (request.processorReads ?? []).filter(read => read.version === request.documentVersion && people.includes(read.userId)).length;
-            const labels = processorTaskLabels(request.formType);
+            const labels = processorTaskLabels(request.formType, Boolean(request.formData.administrativePayment?.reason));
             const where = [...new Set((request.processorHandoff ?? []).map(task => labels[task.taskId]).filter(Boolean))].join(' & ') || 'the assigned people';
             return <p className="text-sm text-slate-700"><strong className="text-[#192B3C]">Signing is complete.</strong> Sent to {where} · {opened ? `opened by ${opened} of ${people.length}` : 'not opened yet'}. Payment and fulfilment are tracked separately.</p>;
           })()}

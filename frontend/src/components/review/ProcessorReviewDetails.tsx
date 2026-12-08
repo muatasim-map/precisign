@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { RequestRecord } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { canConfigureSigningRoutes } from '../../utils/workflowAdministration';
-import { canAppearAsProcessor, canReassignProcessorTask, processorTaskLabels } from '../../../../shared/utils/processorHandoff';
+import { canReplaceProcessorForTask, canReassignProcessorTask, processorTaskLabels } from '../../../../shared/utils/processorHandoff';
 
 export function ProcessorReviewDetails({ request }: { request: RequestRecord }) {
   const { currentUser, users, reassignProcessor, readOnly } = useApp();
@@ -11,8 +11,8 @@ export function ProcessorReviewDetails({ request }: { request: RequestRecord }) 
   const [error, setError] = useState('');
   const canEdit = readOnly && canConfigureSigningRoutes(currentUser, request.companyId);
   const tasks = request.processorHandoff ?? [];
-  const labels = processorTaskLabels(request.formType);
-  const choices = assignment ? users.filter(user => canAppearAsProcessor(user, request.companyId, request.formType, assignment.taskId) &&
+  const labels = processorTaskLabels(request.formType, Boolean(request.formData.administrativePayment?.reason));
+  const choices = assignment ? users.filter(user => canReplaceProcessorForTask(request, user, assignment.taskId) &&
     !request.revokedReaderIds?.includes(user.id) && !tasks.find(task => task.taskId === assignment.taskId)?.userIds.includes(user.id)) : [];
 
   const reassignments = canEdit ? request.processorReassignments?.length ?? 0 : 0;

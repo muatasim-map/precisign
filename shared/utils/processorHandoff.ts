@@ -1,7 +1,8 @@
 import type { CompanyId, ProcessorHandoff, RequestRecord, UserProfile, WorkflowConfig } from '../types';
 import { canUserAccessCompany } from './companyAccess';
 
-export function processorTaskLabels(form: string): Record<string, string> {
+export function processorTaskLabels(form: string, reasonBased = false): Record<string, string> {
+  if (form === 'Administrative & Payment Request' && reasonBased) return { finance: 'Payment', admin: 'GRO' };
   switch (form) {
     case 'Administrative & Payment Request': return { finance: 'Accounts', admin: 'Admin fulfillment' };
     case 'IT Request': return { it: 'IT fulfillment' };
@@ -25,8 +26,26 @@ export function assignedProcessorIds(record: RequestRecord) {
   return [...new Set(record.processorHandoff?.flatMap(task => task.userIds) ?? [])];
 }
 
+export function isProcessorTaskAvailable(record: RequestRecord, taskId: string) {
+  return record.status === 'Approved' && !(taskId === 'admin' && record.formData.administrativePayment?.reason &&
+    record.processorHandoff?.some(task => task.taskId === 'finance') && !record.processing?.payment);
+}
+
+export function canReplaceProcessorForTask(record: RequestRecord, user: UserProfile, taskId: string) {
+  const reason = record.formData.administrativePayment?.reason;
+  if (!reason) return canAppearAsProcessor(user, record.companyId, record.formType, taskId);
+  const route = record.workflowConfig.adminReasonRoutes?.reasons[reason];
+  const pool = taskId === 'finance' ? route?.payment : taskId === 'admin' ? route?.gro : undefined;
+  return canUserAccessCompany(user, record.companyId) && user.id !== record.requesterId && pool?.includes(user.id) === true;
+}
+
+export function availableProcessorIds(record: RequestRecord) {
+  return [...new Set(record.processorHandoff?.filter(task => isProcessorTaskAvailable(record, task.taskId))
+    .flatMap(task => task.userIds) ?? [])];
+}
+
 export function hasProcessorHandoff(record: RequestRecord, userId: string) {
-  return record.status === 'Approved' && assignedProcessorIds(record).includes(userId);
+  return availableProcessorIds(record).includes(userId);
 }
 
 export function hasReadHandoff(record: RequestRecord, userId: string) {

@@ -12,7 +12,7 @@ export function DocuSignProgressBanner({ request, currentUserId }: {
   const processors = request.status === 'Approved' ? assignedProcessorIds(request) : [];
   const receipts = request.processorReads?.filter(read => read.version === request.documentVersion && processors.includes(read.userId)) ?? [];
   // Recipients named by task, e.g. "Accounts". Display only: the handoff itself starts on the server when signing completes.
-  const taskLabels = processorTaskLabels(request.formType);
+  const taskLabels = processorTaskLabels(request.formType, Boolean(request.formData.administrativePayment?.reason));
   const recipients = [...new Set((request.processorHandoff ?? []).map(task => taskLabels[task.taskId]).filter(Boolean))].join(' & ') || 'processors';
   const upcomingHandoff = request.status === 'Pending Approval' && !!request.processorHandoff?.some(task => task.userIds.length);
   const handoffTitle = !receipts.length ? 'Sent to ' + recipients

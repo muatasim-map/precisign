@@ -648,7 +648,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; apiData?: { boot
       dateOfRequest: formData.dateOfRequest, department: formData.department, priority: formData.priority,
       workDescription: formData.workDescription, documents: formData.documents, itRequest: formData.itRequest, rnd: formData.rnd && { ...formData.rnd, fields: Object.fromEntries(Object.entries(formData.rnd.fields).filter(([id]) => !id.startsWith('inpH'))), choices: Object.fromEntries(Object.entries(formData.rnd.choices).filter(([id]) => !id.startsWith('h'))) },
       administrativePayment: formData.administrativePayment && {
-        documentDescription: formData.administrativePayment.documentDescription, payment: formData.administrativePayment.payment,
+        documentDescription: formData.administrativePayment.documentDescription, payment: formData.administrativePayment.payment, reason: formData.administrativePayment.reason,
       },
       expenseClaim: formData.expenseClaim && {
         designation: formData.expenseClaim.designation, project: formData.expenseClaim.project, lines: formData.expenseClaim.lines,

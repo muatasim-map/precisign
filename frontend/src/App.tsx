@@ -209,7 +209,7 @@ const MainLayout: React.FC<WorkspaceProps> = ({ repository, onSignOut, continueT
                 <ProtectedRoute
                   path="/settings/signing-routes"
                   isAllowed={canConfigureSigningRoutes(currentUser) || (!repository && !isShowcaseBuild)}
-                  component={WorkflowSettingsView}
+                  component={() => <WorkflowSettingsView administration={administration} />}
                   title="Signing routes restricted"
                   message="Only workflow administrators can configure signing routes."
                 />

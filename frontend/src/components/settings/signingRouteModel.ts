@@ -63,6 +63,9 @@ export function describeRouteChanges(form: RouteForm, saved: WorkflowConfig | un
 
   if ((saved.allowFinalBypass === true) !== (draft.allowFinalBypass === true)) changes.push(draft.allowFinalBypass ? 'Final approver bypass turned on' : 'Final approver bypass turned off');
   if (JSON.stringify(saved.processorTasks ?? []) !== JSON.stringify(draft.processorTasks ?? [])) changes.push('After-approval processors updated.');
+  if (JSON.stringify(saved.adminReasonRoutes) !== JSON.stringify(draft.adminReasonRoutes)) {
+    changes.push(draft.adminReasonRoutes ? 'Reason-specific signers and processors updated.' : 'Reason-specific routing turned off.');
+  }
   const oldTeam = new Set(saved.processingUserIds ?? []);
   const newTeam = new Set(draft.processingUserIds ?? []);
   for (const id of newTeam) if (!oldTeam.has(id)) changes.push(`Processing team added: ${nameOf(people, id)}`);

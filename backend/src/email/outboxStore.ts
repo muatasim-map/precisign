@@ -574,10 +574,10 @@ export function buildCompletionEmail(
   });
 }
 
-export function buildProcessorEmail(record: RequestRecord, user: OutboxUser | undefined, nowMs: number) {
+export function buildProcessorEmail(record: RequestRecord & { revision?: number }, user: OutboxUser | undefined, nowMs: number) {
   const email = user?.notificationEmail || user?.email;
   if (!user || !email || user.isDisabled) return undefined;
-  return createOutboxItem('PROCESSOR_HANDOFF', { ...record, revision: 0 }, { id: user.id, name: user.name, email }, nowMs, {
+  return createOutboxItem('PROCESSOR_HANDOFF', { ...record, revision: record.formData.administrativePayment?.reason ? record.revision : 0 }, { id: user.id, name: user.name, email }, nowMs, {
     emailNote: undefined, amountHighlight: undefined, dynamicSummary: undefined,
     precirouteTrail: undefined, stageNumber: undefined, totalStages: undefined,
   });

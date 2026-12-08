@@ -11,13 +11,14 @@ import { draftRevision, readDraft, readDraftAsync, writeDraft, writeDraftAsync }
 import { RequestError, fail, fields, text, bytes, attachments, form } from './requestValidation';
 import { safeProfile } from './auth';
 import { processorHandoffRoutes } from './processorHandoffRoutes';
-import { assignedProcessorIds, canReassignProcessorTask, resolveProcessorChoices } from '../../shared/utils/processorHandoff';
+import { assignedProcessorIds, availableProcessorIds, canReassignProcessorTask, resolveProcessorChoices } from '../../shared/utils/processorHandoff';
 import { canAppearAsSigner, canUserAccessCompany, canUserStartForm } from '../../shared/utils/companyAccess';
 import { createNewRequestRecord, approveRequestStage, returnRequestForCorrection, rejectRequest, resubmitCorrectedRequest, completePreciRoute, cancelPreciRoute } from '../../shared/utils/workflowEngine';
 import type { AdminWorkFormData, AttachmentItem, CompanyId, RequestRecord, UserProfile, WorkflowConfig } from '../../shared/types/index';
 import { SUBMITTABLE_FORMS } from '../../shared/types/apiTypes';
-import { pendingProcessing, recordProcessing, processingLabels, processingRequiresSignature, financeHoldActions } from '../../shared/utils/routeProcessing';
+import { pendingProcessing, recordProcessing, processingLabels, financeHoldActions } from '../../shared/utils/routeProcessing';
 import { expenseEvidenceError, preservesExpenseReceipts } from '../../shared/utils/expenseEvidence';
+import { adminRequestReasons, resolveAdminReasonRoute } from '../../shared/utils/adminRequestReasons';
 import { applySignerChoices } from '../../shared/utils/signingSelection';
 import {
   buildSubmissionEmails,
@@ -154,7 +155,16 @@ export function requestRoutes(
         let workflow = JSON.parse(String(row!.config)) as WorkflowConfig;
         if (!legacy && workflow.version !== body.expectedWorkflowVersion) throw new RequestError(409, 'The signing route changed. Review the updated route before sending.', 'WORKFLOW_CONFLICT');
         if (legacy && body.signerChoices !== undefined) fail('Signer selection is unavailable on the legacy form.');
-        const selection = applySignerChoices(workflow, users, actor.id, body.signerChoices);
+        const reason = data.administrativePayment?.reason;
+        if (workflow.adminReasonRoutes && !reason) fail('Choose a request reason.');
+        if (reason && (!workflow.adminReasonRoutes || Boolean(data.administrativePayment?.payment) !== adminRequestReasons[reason].payment)) {
+          fail('Review the route and payment details for the selected reason.');
+        }
+        let reasonRoute;
+        try {
+          if (reason) reasonRoute = resolveAdminReasonRoute(workflow, reason, users, actor.id, body.signerChoices, body.processorChoices);
+        } catch (error) { fail((error as Error).message); }
+        const selection = reasonRoute ? { ...reasonRoute, error: undefined } : applySignerChoices(workflow, users, actor.id, body.signerChoices);
         if (!selection.workflow) throw new RequestError(400, selection.error);
         workflow = selection.workflow;
         if (workflow.stages.some(stage => stage.assignedUserId && !users.some(user => user.id === stage.assignedUserId && canAppearAsSigner(user, companyId, body.formType, stage.id)))) fail('A configured signer is unavailable.');
@@ -167,7 +177,7 @@ export function requestRoutes(
         }
         if (!workflow.stages.length || workflow.stages.some((stage,index) => stage.isFinalApproval !== (index === workflow.stages.length - 1))) fail('Invalid final approver designation.');
         let processorHandoff;
-        try { processorHandoff = resolveProcessorChoices(workflow, users, body.processorChoices); }
+        try { processorHandoff = reasonRoute?.handoff ?? resolveProcessorChoices(workflow, users, body.processorChoices); }
         catch (error) { throw new RequestError(400, (error as Error).message, 'PROCESSOR_SELECTION'); }
         const result = {
           ...createNewRequestRecord({
@@ -331,8 +341,8 @@ export function requestRoutes(
       if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 1) fail('Invalid revision.');
       if (action === 'process') {
         if (typeof body.action !== 'string' || (!Object.hasOwn(processingLabels, body.action) && !financeHoldActions.some(action => action === body.action))) fail('Invalid processing action.');
-        text(body.note, 2000);
-        if (processingRequiresSignature(body.action)) await bytes(body.signatureDataUrl, true);
+        text(body.note, 2000, false);
+        if (body.signatureDataUrl !== undefined) await bytes(body.signatureDataUrl, true);
       }
       if (['approve','resubmit'].includes(action) || (action === 'override' && body.signatureDataUrl)) await bytes(body.signatureDataUrl, true);
       if (['return','reject','override','cancel','replace'].includes(action)) text(body.reason, 2000);
@@ -365,10 +375,15 @@ export function requestRoutes(
           request.formType === 'Administrative & Payment Request' && body.formData?.administrativePayment !== undefined,
           request.formType === 'IT Request',
           request.formType === 'Expense Claim' && body.formData?.expenseClaim !== undefined ? 'expenseClaim' : undefined, request.formType === 'R&D Initiative') : undefined;
+        if (revised && (revised.administrativePayment?.reason !== request.formData.administrativePayment?.reason ||
+          (revised.administrativePayment?.reason && Boolean(revised.administrativePayment.payment) !== adminRequestReasons[revised.administrativePayment.reason].payment))) {
+          fail('Keep the original reason and required payment details when correcting this request.');
+        }
         if (revised?.expenseClaim) {
           const error = expenseEvidenceError(revised.expenseClaim, files ?? request.attachments);
           if (error) fail(error);
         }
+        if (action === 'process' && (!request.formData.administrativePayment?.reason || !['payment','adminWork'].includes(body.action))) text(body.note, 2000);
         if (action === 'replace' && !targetRow) fail('Replacement user not found.');
         const result = action === 'rnd-evaluation' ? saveRndEvaluation(request, actor, body.evaluation) : action === 'process' ? recordProcessing(request, actor, body.action, body.note, body.signatureDataUrl, evidence)
           : action === 'replace' ? proposeSignerReplacement(request,actor,safeProfile(targetRow!),body.stageId,body.reason)
@@ -398,6 +413,20 @@ export function requestRoutes(
           && previous.approvalSteps.at(-1)?.status !== 'Approved') {
           return { event: 'REPLACEMENT_RESOLVED', userId: actorId === pending.newUserId ? pending.oldUserId : pending.newUserId } as const;
         }
+      }
+      function processorNotifications(record: RequestRecord, previous: RequestRecord) {
+        const previouslyAvailable = new Set(availableProcessorIds(previous));
+        const newlyAvailable = availableProcessorIds(record).filter(id => !previouslyAvailable.has(id));
+        const reasonFlow = Boolean(record.formData.administrativePayment?.reason);
+        // One person may complete Payment and then receive the separate GRO handoff.
+        if (reasonFlow && !previous.processing?.payment && record.processing?.payment) {
+          return record.processorHandoff?.find(task => task.taskId === 'admin')?.userIds ?? [];
+        }
+        return previous.status !== 'Approved' ? newlyAvailable : [];
+      }
+      function processingComplete(record: RequestRecord, previous: RequestRecord) {
+        return action === 'process' && Boolean(record.formData.administrativePayment?.reason)
+          && Boolean(pendingProcessing(previous)) && !pendingProcessing(record);
       }
       function updateArgs(record: ReturnType<typeof transitionRecord>) {
         return [record.status, record.revision, JSON.stringify(record), record.id, body.expectedRevision];
@@ -449,14 +478,18 @@ export function requestRoutes(
           };
 
           const plan = planTransitionNotification(action, record, previousRecord, actor.id, body);
-          if (record.status === 'Approved' && previousRecord.status !== 'Approved') {
-            for (const id of assignedProcessorIds(record)) {
+          {
+            for (const id of processorNotifications(record, previousRecord)) {
               if (id === record.requesterId) continue;
               const row = db.prepare('SELECT * FROM account_profiles WHERE id=? AND COALESCE(is_disabled,0)=0').get(id);
               const user = row && safeProfile(row);
               const email = user && canUserAccessCompany(user, record.companyId) && buildProcessorEmail(record, user, now());
               if (email) enqueueOutboxSync(db, [email]);
             }
+          }
+          if (processingComplete(record, previousRecord)) {
+            const recipient = getUser(record.requesterId);
+            if (recipient && !recipient.isDisabled) enqueueOutboxSync(db, [createOutboxItem('PROCESSING_COMPLETED', record, recipient, now())]);
           }
           if (plan) {
             const user = getUser(plan.userId);
@@ -492,14 +525,18 @@ export function requestRoutes(
           };
 
           const plan = planTransitionNotification(action, record, previousRecord, actor.id, body);
-          if (record.status === 'Approved' && previousRecord.status !== 'Approved') {
-            for (const id of assignedProcessorIds(record)) {
+          {
+            for (const id of processorNotifications(record, previousRecord)) {
               if (id === record.requesterId) continue;
               const row = (await tx.execute('SELECT * FROM account_profiles WHERE id=? AND COALESCE(is_disabled,0)=0', [id])).rows[0];
               const user = row && safeProfile(row);
               const email = user && canUserAccessCompany(user, record.companyId) && buildProcessorEmail(record, user, now());
               if (email) await enqueueOutboxAsync(tx, [email]);
             }
+          }
+          if (processingComplete(record, previousRecord)) {
+            const recipient = await getUserAsync(record.requesterId);
+            if (recipient && !recipient.isDisabled) await enqueueOutboxAsync(tx, [createOutboxItem('PROCESSING_COMPLETED', record, recipient, now())]);
           }
           if (plan) {
             const user = await getUserAsync(plan.userId);

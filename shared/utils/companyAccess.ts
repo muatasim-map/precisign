@@ -53,7 +53,9 @@ export function hasSigningRights(user: UserProfile, companies: readonly CompanyI
   return workflows.some(route => companies.includes(route.companyId) && route.stages.some(step => {
     if (!canAppearAsSigner(user, route.companyId, route.formType, step.id)) return false;
     const explicit = user.routeRights?.[route.companyId]?.signerSteps?.[route.formType];
-    return explicit?.includes(step.id) || step.assignedUserId === user.id || step.backupSignerIds?.includes(user.id)
+    const reasons = route.adminReasonRoutes;
+    return (reasons && (step.isFinalApproval ? reasons.final.includes(user.id) : Object.values(reasons.reasons).some(reason => reason.department.includes(user.id))))
+      || explicit?.includes(step.id) || step.assignedUserId === user.id || step.backupSignerIds?.includes(user.id)
       || step.eligibleSignerIds?.includes(user.id)
       || (route.signerSelection !== 'company-directory' && !step.assignedUserId && step.assignedRole === user.role);
   }));

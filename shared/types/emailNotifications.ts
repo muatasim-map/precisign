@@ -14,6 +14,7 @@ export const emailNotificationGroups = {
     UPCOMING_FINAL_APPROVER_NOTICE: 'Upcoming final approval',
     UPCOMING_SIGNER_NOTICE: 'Upcoming signature',
     PROCESSOR_HANDOFF: 'Ready for processing',
+    PROCESSING_COMPLETED: 'Processing completed',
     REPLACEMENT_PROPOSED: 'Final approver replacement proposed',
     REPLACEMENT_DECLINED: 'Final approver replacement declined',
     REPLACEMENT_RESOLVED: 'Final approval signed after replacement proposal',

@@ -48,6 +48,9 @@ function getEligibilityExplanation(action: ProcessingAction, request: RequestRec
 
 export function RouteProcessingPanel({ request }: { request: RequestRecord }) {
   const { currentUser, recordRouteProcessing } = useApp();
+  const reasonFlow = Boolean(request.formData.administrativePayment?.reason);
+  const actionLabel = (step: ProcessingAction) => reasonFlow && step === 'payment' ? 'Mark as paid'
+    : reasonFlow && step === 'adminWork' ? 'Mark as processed' : processingLabels[step];
   const [note, setNote] = useState('');
   const [waiverReason, setWaiverReason] = useState('');
   const [error, setError] = useState('');
@@ -78,21 +81,21 @@ export function RouteProcessingPanel({ request }: { request: RequestRecord }) {
         <h4 className="text-xs font-semibold text-slate-800">Processing</h4>
         {action && <p className="inline-flex items-center gap-1.5 rounded-md bg-workspace-tint px-2 py-1 text-xs font-medium text-workspace-ink">
           <Clock aria-hidden="true" className="size-3.5 shrink-0 text-workspace-teal" />
-          {isFinanceHeld(request) ? 'Processing on hold' : waitingLabels[action]}
+          {isFinanceHeld(request) ? 'Processing on hold' : reasonFlow && action === 'adminWork' ? 'GRO processing pending' : waitingLabels[action]}
         </p>}
       </div>
 
       {action && (
         <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 text-xs text-slate-600 flex items-start gap-2">
           <Info aria-hidden="true" className="size-4 shrink-0 text-slate-500 mt-0.5" />
-          <p>{getEligibilityExplanation(action, request)}</p>
+          <p>{reasonFlow ? 'The assigned processor can complete this step.' : getEligibilityExplanation(action, request)}</p>
         </div>
       )}
 
       {completed.map(key => {
         const entry = request.processing![key]!;
         return <div key={key} className="space-y-1 border-b border-workspace-line pb-2">
-          <p className="font-semibold text-xs text-slate-900">{processingLabels[key]}</p>
+          <p className="font-semibold text-xs text-slate-900">{reasonFlow && key === 'adminWork' ? 'GRO processing complete' : processingLabels[key]}</p>
           <p className="text-[11px] text-slate-500">{entry.byName} · {new Date(entry.at).toLocaleString()}</p>
           <p className="whitespace-pre-wrap break-words text-xs text-slate-700">{entry.note}</p>
         </div>;
@@ -106,15 +109,15 @@ export function RouteProcessingPanel({ request }: { request: RequestRecord }) {
           </div>
           <form onSubmit={event => {
             event.preventDefault();
-            if (processingRequiresSignature(action)) setSigning(action);
+            if (processingRequiresSignature(action, reasonFlow)) setSigning(action);
             else void save(action);
           }} className="space-y-2">
             <label className="block text-xs font-semibold text-slate-800">
-              {noteLabels[action]}
-              <textarea className="mt-1 block w-full rounded-md border border-slate-300 p-2 text-xs font-normal focus:border-teal-600 focus:ring-1 focus:ring-teal-600" maxLength={2000} required value={note} onChange={event => setNote(event.target.value)} />
+              {reasonFlow && action === 'payment' ? 'Payment reference (optional)' : reasonFlow && action === 'adminWork' ? 'Processing note (optional)' : noteLabels[action]}
+              <textarea className="mt-1 block w-full rounded-md border border-slate-300 p-2 text-xs font-normal focus:border-teal-600 focus:ring-1 focus:ring-teal-600" maxLength={2000} required={!reasonFlow} value={note} onChange={event => setNote(event.target.value)} />
             </label>
-            <button type="submit" className="min-h-10 rounded-md bg-[#192B3C] px-3 py-2 text-xs font-semibold text-white transition-colors enabled:hover:bg-[#2A4A62] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#365C78] disabled:opacity-60" disabled={busy || !note.trim()}>
-              {busy ? 'Saving…' : processingLabels[action]}
+            <button type="submit" className="min-h-10 rounded-md bg-[#192B3C] px-3 py-2 text-xs font-semibold text-white transition-colors enabled:hover:bg-[#2A4A62] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#365C78] disabled:opacity-60" disabled={busy || (!reasonFlow && !note.trim())}>
+              {busy ? 'Saving…' : actionLabel(action)}
             </button>
           </form>
         </div>

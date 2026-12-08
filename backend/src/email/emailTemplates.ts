@@ -27,6 +27,8 @@ export function renderEmailSubject(eventType: EmailEventType, payload: EmailPayl
       return `Upcoming review · ${form} · ${code}`;
     case 'PROCESSOR_HANDOFF':
       return 'Approved request to review - ' + form + ' - ' + code;
+    case 'PROCESSING_COMPLETED':
+      return `Processing complete · ${form} · ${code}`;
     case 'ROUTE_COMPLETED':
       return `Request completed · ${form} · ${code}`;
   }
@@ -312,6 +314,12 @@ export function renderEmailContent(eventType: EmailEventType, payload: EmailPayl
       buttonText = 'View approved request';
       break;
 
+    case 'PROCESSING_COMPLETED':
+      badgeText = 'PROCESSING COMPLETE';
+      headline = 'Processing is complete';
+      subhead = `Hi ${name}, all required processor tasks for your approved request are complete.`;
+      buttonText = 'View request';
+      break;
     case 'ROUTE_COMPLETED':
       badgeText = 'ROUTE COMPLETED';
       badgeBg = '#ECFDF5';

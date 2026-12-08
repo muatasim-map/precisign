@@ -1,3 +1,4 @@
+import { adminRequestReasons } from '../../shared/utils/adminRequestReasons';
 import { Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CompanyId, UserProfile, WorkflowConfig } from '../../shared/types/index';
@@ -12,7 +13,7 @@ import { canAppearAsProcessor, processorTaskLabels } from '../../shared/utils/pr
 import { SUBMITTABLE_FORMS } from '../../shared/types/apiTypes';
 
 const activeProfilesSql = 'SELECT * FROM account_profiles WHERE COALESCE(is_disabled,0)=0';
-const workflowVersionSql = 'SELECT version FROM workflows WHERE company_id=? AND form_type=?';
+const workflowVersionSql = 'SELECT config,version FROM workflows WHERE company_id=? AND form_type=?';
 const saveWorkflowSql = 'INSERT INTO workflows VALUES (?,?,?,?) ON CONFLICT(company_id,form_type) DO UPDATE SET version=excluded.version,config=excluded.config';
 
 export function validateWorkflow(db: DatabaseSync, value: any): WorkflowConfig {
@@ -20,7 +21,7 @@ export function validateWorkflow(db: DatabaseSync, value: any): WorkflowConfig {
 }
 
 function validateWorkflowWithUsers(value: any, users: UserProfile[]): WorkflowConfig {
-  fields(value, ['signerSelection','allowFinalBypass','processingUserIds','processorTasks','id','companyId','formType','version','stages','preventSelfApproval','allowDirectorOverride','reminderDays','escalationDays','rejectionBehavior','returnBehavior','allowCashReceiptWaiver']);
+  fields(value, ['adminReasonRoutes','signerSelection','allowFinalBypass','processingUserIds','processorTasks','id','companyId','formType','version','stages','preventSelfApproval','allowDirectorOverride','reminderDays','escalationDays','rejectionBehavior','returnBehavior','allowCashReceiptWaiver']);
   text(value.id,150);
   if (!['PEW', 'ICCL', 'FSG'].includes(value.companyId) || !SUBMITTABLE_FORMS.includes(value.formType) || value.returnBehavior !== 'restart_workflow' || !['archive','notify_requester'].includes(value.rejectionBehavior)) throw new RequestError(400,'Unsupported workflow.');
   const directory = value.signerSelection === 'company-directory';
@@ -88,14 +89,47 @@ function validateWorkflowWithUsers(value: any, users: UserProfile[]): WorkflowCo
     }
     return {...stage,assignedUserId:noSuggestion ? undefined : eligible[0].id,assignedRole:noSuggestion ? undefined : eligible[0].role, ...(directory ? { requiredOnSubmit:final, mustSign:false } : {})};
   });
+  if (value.adminReasonRoutes !== undefined) {
+    if (value.formType !== 'Administrative & Payment Request' || stages.length !== 2) {
+      throw new RequestError(400, 'Reason routing requires one department signer and one final approver step.');
+    }
+    const config = value.adminReasonRoutes;
+    fields(config, ['final', 'reasons']);
+    fields(config.reasons, Object.keys(adminRequestReasons));
+    const checkPool = (ids: unknown, eligible: (user: UserProfile) => boolean) => {
+      if (!Array.isArray(ids) || !ids.length || ids.length > 20 || new Set(ids).size !== ids.length ||
+        ids.some(id => !users.some(user => user.id === id && eligible(user)))) {
+        throw new RequestError(400, 'Choose eligible employees for each required role.');
+      }
+    };
+    checkPool(config.final, user => canAppearAsSigner(user, companyId, value.formType, stages[1].id));
+    for (const [id, reason] of Object.entries(adminRequestReasons)) {
+      const route = config.reasons[id];
+      fields(route, ['department', ...(reason.payment ? ['payment'] : []), ...(reason.gro ? ['gro'] : [])]);
+      checkPool(route.department, user => canAppearAsSigner(user, companyId, value.formType, stages[0].id));
+      if (reason.payment) checkPool(route.payment, user => canUserAccessCompany(user, companyId));
+      if (reason.gro) checkPool(route.gro, user => canUserAccessCompany(user, companyId));
+      if (route.department.some((id: string) => !config.final.some((finalId: string) => finalId !== id))) {
+        throw new RequestError(400, 'Every department signer needs a different eligible final approver.');
+      }
+    }
+  }
   return {...value,stages};
 }
 
-export function saveWorkflowConfig(db: DatabaseSync, config: WorkflowConfig, expectedVersion?: number) {
+function checkReasonRouteAuthority(actor: UserProfile | undefined, config: WorkflowConfig, oldConfig?: unknown) {
+  const previous = oldConfig ? (JSON.parse(String(oldConfig)) as WorkflowConfig).adminReasonRoutes : undefined;
+  if (actor && !actor.isSuperAdmin && JSON.stringify(previous) !== JSON.stringify(config.adminReasonRoutes)) {
+    throw new RequestError(403, 'Only a super admin can change the reason-based route lists.');
+  }
+}
+
+export function saveWorkflowConfig(db: DatabaseSync, config: WorkflowConfig, expectedVersion?: number, actor?: UserProfile) {
   return transaction(db,()=>{
     const validated=validateWorkflow(db,config);
     const old=db.prepare(workflowVersionSql).get(validated.companyId,validated.formType);
     if(expectedVersion!==undefined && Number(old?.version ?? 0)!==expectedVersion) throw new RequestError(409,'Workflow changed. Reload before saving.','WORKFLOW_CONFLICT');
+    checkReasonRouteAuthority(actor, validated, old?.config);
     const saved={...validated,version:Number(old?.version ?? 0)+1};
     db.prepare(saveWorkflowSql).run(saved.companyId,saved.formType,saved.version,JSON.stringify(saved));
     return saved;
@@ -112,12 +146,13 @@ export function workflowRoutes(db: DatabaseSync | AsyncDatabase) {
       const {expectedVersion,workflow}=req.body;
       if(!Number.isSafeInteger(expectedVersion)||expectedVersion<0||workflow?.companyId!==req.params.companyId||workflow?.formType!==req.params.formType) throw new RequestError(400,'Invalid workflow intent.');
       if (!canUserAccessCompany(actor, workflow.companyId) || !canConfigureSigningRoutes(actor, workflow.companyId)) throw new RequestError(403, 'Company access denied.');
-      const saved = 'prepare' in db ? saveWorkflowConfig(db,workflow,expectedVersion) : await db.transaction(async tx => {
+      const saved = 'prepare' in db ? saveWorkflowConfig(db,workflow,expectedVersion,actor) : await db.transaction(async tx => {
         const current = await res.locals.requireCurrentUserAsync(tx);
         if (!canConfigureSigningRoutes(current, workflow.companyId) || !canUserAccessCompany(current, workflow.companyId)) throw new RequestError(403, 'Workflow administrator required.');
         const validated = validateWorkflowWithUsers(workflow, (await tx.execute(activeProfilesSql)).rows.map(safeProfile));
         const old = (await tx.execute(workflowVersionSql, [validated.companyId, validated.formType])).rows[0];
         if (Number(old?.version ?? 0) !== expectedVersion) throw new RequestError(409, 'Workflow changed. Reload before saving.', 'WORKFLOW_CONFLICT');
+        checkReasonRouteAuthority(current, validated, old?.config);
         const updated = { ...validated, version: expectedVersion + 1 };
         await tx.execute(saveWorkflowSql, [updated.companyId, updated.formType, updated.version, JSON.stringify(updated)]);
         return updated;

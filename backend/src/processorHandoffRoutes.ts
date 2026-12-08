@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { RequestRecord, UserProfile } from '../../shared/types';
 import { canReadPreciRoute } from '../../shared/utils/routeAccess';
 import { canUserAccessCompany } from '../../shared/utils/companyAccess';
-import { assignedProcessorIds, canAppearAsProcessor, canReassignProcessorTask, hasReadHandoff } from '../../shared/utils/processorHandoff';
+import { assignedProcessorIds, availableProcessorIds, canReplaceProcessorForTask, canReassignProcessorTask, hasReadHandoff, isProcessorTaskAvailable } from '../../shared/utils/processorHandoff';
 import { canConfigureSigningRoutes } from '../../shared/utils/workflowAdministration';
 import type { AsyncDatabase } from './asyncDatabase';
 import { safeProfile } from './auth';
@@ -35,7 +35,7 @@ export function processorHandoffRoutes(db: DatabaseSync | AsyncDatabase, now: ()
         const record = { ...JSON.parse(String(row.record)) as RequestRecord, revision: Number(row.revision) };
         if (!canUserAccessCompany(actor, record.companyId) || (intent
           ? !canConfigureSigningRoutes(actor, record.companyId)
-          : !canReadPreciRoute(actor, record) || !assignedProcessorIds(record).includes(actor.id))) throw new RequestError(404, 'Request not found.');
+          : !canReadPreciRoute(actor, record) || !availableProcessorIds(record).includes(actor.id))) throw new RequestError(404, 'Request not found.');
         const awaitingApproval = record.status === 'Pending Approval' || record.status === 'Returned for Correction';
         if ((record.status !== 'Approved' && !(intent && awaitingApproval)) || version !== record.documentVersion) {
           throw new RequestError(409, 'The approved document changed. Reload it before continuing.', 'REQUEST_CONFLICT');
@@ -54,13 +54,13 @@ export function processorHandoffRoutes(db: DatabaseSync | AsyncDatabase, now: ()
         if (!task || !canReassignProcessorTask(record, task.taskId, intent.from)) {
           throw new RequestError(409, 'Choose an outstanding processing assignment.', 'PROCESSOR_REASSIGNMENT');
         }
-        if (!target || record.revokedReaderIds?.includes(target.id) || task.userIds.includes(target.id) || !canAppearAsProcessor(target, record.companyId, record.formType, task.taskId)) {
+        if (!target || record.revokedReaderIds?.includes(target.id) || task.userIds.includes(target.id) || !canReplaceProcessorForTask(record, target, task.taskId)) {
           throw new RequestError(400, 'Choose an eligible replacement processor.', 'PROCESSOR_REASSIGNMENT');
         }
-        const addedRecipient = !assignedProcessorIds(record).includes(intent.to);
+        const addedRecipient = record.formData.administrativePayment?.reason || !assignedProcessorIds(record).includes(intent.to);
         task.userIds = task.userIds.map(id => id === intent.from ? intent.to : id);
         record.processorReassignments = [...(record.processorReassignments ?? []), { ...intent, actorId: actor.id, at, version }];
-        const email = record.status === 'Approved' && addedRecipient && intent.to !== record.requesterId ? buildProcessorEmail(record, target, now()) : undefined;
+        const email = isProcessorTaskAvailable(record, task.taskId) && addedRecipient && intent.to !== record.requesterId ? buildProcessorEmail(record, target, now()) : undefined;
         return { record: { ...record, revision: record.revision + 1 }, changed: true, email };
       };
 

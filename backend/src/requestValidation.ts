@@ -1,3 +1,4 @@
+import { isAdminRequestReason } from '../../shared/utils/adminRequestReasons';
 import { validateRnd } from '../../shared/utils/rndWorkflow';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
@@ -103,7 +104,8 @@ export function form(value: any, partial = false, combined = false, it = false, 
   }
   if (combined && (!partial || value.administrativePayment !== undefined)) {
     const details = value.administrativePayment;
-    fields(details, ['documentDescription', 'payment']);
+    fields(details, ['documentDescription', 'payment', 'reason']);
+    if (details.reason !== undefined && !isAdminRequestReason(details.reason)) fail('Choose a valid request reason.');
     text(details.documentDescription, 1000, false);
     if (details.payment !== undefined) {
       const payment = details.payment;

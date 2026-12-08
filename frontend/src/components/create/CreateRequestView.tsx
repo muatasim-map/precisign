@@ -16,6 +16,7 @@ import { SignatureModal } from '../modals/SignatureModal';
 import { canAdministerWorkflows, resolveConfiguredSigner } from '../../utils/workflowAdministration';
 import { applySignerChoices, type SignerChoices as Choices } from '../../utils/signingSelection';
 import { ProcessorChoicesFields, useProcessorSelection } from './ProcessorChoices';
+import { adminReasonOptions, adminRequestReasons, isAdminRequestReason, resolveAdminReasonRoute, type AdminRequestReason } from '../../../../shared/utils/adminRequestReasons';
 import { SignerChoices } from './SignerChoices';
 import { RequestCompanyField } from './RequestCompanyField';
 import {
@@ -63,6 +64,8 @@ export const CreateRequestView: React.FC = () => {
   const [draftDialog, setDraftDialog] = useState<'clear' | 'reload' | null>(null);
   const [choices, setChoices] = useState<Choices>({});
   const draftFormData = combined ? null : savedDraft;
+  const [reason, setReason] = useState<AdminRequestReason>();
+  const [reasonProcessors, setReasonProcessors] = useState<Record<string, string[]>>({});
   const [documentDescription, setDocumentDescription] = useState('');
   const [payment, setPayment] = useState<NonNullable<NonNullable<AdminWorkFormData['administrativePayment']>['payment']>>();
 
@@ -131,13 +134,28 @@ export const CreateRequestView: React.FC = () => {
   const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
   const [activeMobileTab, setActiveMobileTab] = useState<'editor' | 'preview'>('editor');
 
-  useUnsavedWork(JSON.stringify({ originatingCompanyId, dateOfRequest, department, priority, workDescription, documents, documentDescription, payment, choices, pendingUploads, attachments: attachments.map(file => file.id) }));
+  useUnsavedWork(JSON.stringify({ originatingCompanyId, dateOfRequest, department, priority, workDescription, documents, documentDescription, reason, reasonProcessors, payment, choices, pendingUploads, attachments: attachments.map(file => file.id) }));
 
   const resolvedCompany = companies.find((c) => c.id === originatingCompanyId) || selectedCompany;
   const signingWorkflow = workflows.find(workflow => workflow.companyId === originatingCompanyId && workflow.formType === formName && workflow.stages.length > 0);
   const canStartSelectedCompany = companies.some(company => company.id === originatingCompanyId && canUserStartForm(currentUser, company.id, formName));
   const signingSteps = signingWorkflow?.stages ?? [];
   const processors = useProcessorSelection(signingWorkflow);
+  const reasonRouting = Boolean(combined && signingWorkflow?.adminReasonRoutes);
+  const reasonOptions = reason && signingWorkflow && reasonRouting
+    ? adminReasonOptions(signingWorkflow, reason, users, currentUser.id) : undefined;
+  const departmentStage = signingWorkflow?.stages.find(stage => !stage.isFinalApproval);
+  const finalStage = signingWorkflow?.stages.at(-1);
+  const departmentId = departmentStage && (choices[departmentStage.id] ?? (reasonOptions?.department.length === 1 ? reasonOptions.department[0].id : undefined));
+
+  function changeReason(value: string) {
+    const next = isAdminRequestReason(value) ? value : undefined;
+    setReason(next);
+    setChoices({});
+    setReasonProcessors({});
+    setValidationError(null);
+    setPayment(next && adminRequestReasons[next].payment ? { amount: '', transferMode: 'Bank', purpose: 'Government Payment' } : undefined);
+  }
 
   const draftData = () => ({ dateOfRequest, department, priority, workDescription, documents, companyId: originatingCompanyId, attachments });
   const reportDraftError = (error: unknown) => {
@@ -181,7 +199,7 @@ export const CreateRequestView: React.FC = () => {
     priority: priority ?? 'Urgent',
     workDescription,
     documents,
-    administrativePayment: combined ? { documentDescription, payment } : undefined,
+    administrativePayment: combined ? { documentDescription, payment, reason: reasonRouting ? reason : undefined } : undefined,
     requesterSignatureName: undefined,
     requesterSignatureDataUrl: undefined,
     approvalAuthoritySignatureName: undefined,
@@ -278,6 +296,13 @@ export const CreateRequestView: React.FC = () => {
         ['amount', !payment || (/^\d{1,9}(\.\d{1,2})?$/.test(payment.amount) && Number(payment.amount) > 0), 'Enter a positive SAR amount.'],
         ['other', !payment || payment.purpose !== 'Other' || !!payment.otherPurpose?.trim(), 'Describe the payment purpose.'],
       ])) return;
+      if (reasonRouting) {
+        if (!reason || !signingWorkflow) { setValidationError('Choose a request reason.'); return; }
+        try { resolveAdminReasonRoute(signingWorkflow, reason, users, currentUser.id, choices, reasonProcessors); }
+        catch (error) { setValidationError((error as Error).message); return; }
+        setSignatureModalOpen(true);
+        return;
+      }
       const selection = signingWorkflow && applySignerChoices(signingWorkflow, users, currentUser.id, choices);
       if (!selection || selection.error) {
         requestAnimationFrame(() => document.getElementById('signer-review')?.focus());
@@ -307,7 +332,7 @@ export const CreateRequestView: React.FC = () => {
       signatureDataUrl,
       combined ? choices : undefined,
       emailNoteValue ?? (combined ? emailNote : undefined),
-      processors.choices
+      reasonRouting ? reasonProcessors : processors.choices
     );
     if (result.success && result.newId) {
       // The page changes right away, so the confirmation travels with the user as a toast.
@@ -480,6 +505,7 @@ export const CreateRequestView: React.FC = () => {
                   setChoices({});
                   if (connected && !combined) selectDraftCompany(next);
                   else setOriginatingCompanyId(next);
+                  if (reasonRouting || reason) changeReason('');
                 } : undefined} />
                 {combined && validation.message("company")}
               </div>
@@ -534,13 +560,19 @@ export const CreateRequestView: React.FC = () => {
           </div>
 
           {combined && <section className="space-y-4 border-t border-slate-200 pt-4 text-sm">
+            {reasonRouting && <FormField id="admin-request-reason" label="Request reason" required>
+              <EditorSelect id="admin-request-reason" value={reason ?? ''} onChange={event => changeReason(event.target.value)}>
+                <option value="">Choose a reason</option>
+                {Object.entries(adminRequestReasons).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
+              </EditorSelect>
+            </FormField>}
             <FormField id="admin-payment-documents" label="Documents" optional>
               <EditorTextarea id="admin-payment-documents" placeholder="e.g. Supplier quote or reference letter" maxLength={1000} rows={2} value={documentDescription} onChange={event => setDocumentDescription(event.target.value)} />
             </FormField>
-            <label className="admin-payment-toggle editor-option flex min-h-11 items-center gap-2.5 rounded-xl border border-slate-300 bg-white p-3 cursor-pointer">
+            {!reasonRouting && <label className="admin-payment-toggle editor-option flex min-h-11 items-center gap-2.5 rounded-xl border border-slate-300 bg-white p-3 cursor-pointer">
               <input type="checkbox" className="accent-teal-700 size-4 rounded" checked={!!payment} onChange={event => setPayment(event.target.checked ? { amount: '', transferMode: 'Bank', purpose: 'Government Payment' } : undefined)} />
               <span className="font-semibold text-slate-800">Company payment required</span>
-            </label>
+            </label>}
             {payment && <div data-slot="payment-fields" className="space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <FormField id={validation.props("amount").id} label="Amount (SAR)" required>
@@ -641,8 +673,26 @@ export const CreateRequestView: React.FC = () => {
               handleRemoveAttachment(attachments[index].id);
               setAttachmentError('');
             }} />
-          {combined && <SignerChoices form="Administrative & Payment Request" workflow={signingWorkflow} companySelected={canStartSelectedCompany} users={users} requester={currentUser} value={choices} onChange={setChoices} />}
-          <ProcessorChoicesFields workflow={signingWorkflow} users={users} {...processors} connected={connected} />
+          {reason && reasonOptions && departmentStage && finalStage && <fieldset className="space-y-3">
+            <legend className="font-semibold">Signing and processing</legend>
+            {[
+              { id: departmentStage.id, label: 'Department signer', people: reasonOptions.department, change: (id: string) => setChoices({ [departmentStage.id]: id }) },
+              { id: finalStage.id, label: 'Final approver', people: reasonOptions.final.filter(user => user.id !== departmentId), change: (id: string) => setChoices(previous => ({ ...previous, [finalStage.id]: id })) },
+              ...(adminRequestReasons[reason].payment ? [{ id: 'finance', label: 'Payment processor', people: reasonOptions.payment, processor: true, change: (id: string) => setReasonProcessors(previous => ({ ...previous, finance: [id] })) }] : []),
+              ...(adminRequestReasons[reason].gro ? [{ id: 'admin', label: 'GRO processor', people: reasonOptions.gro, processor: true, change: (id: string) => setReasonProcessors(previous => ({ ...previous, admin: [id] })) }] : []),
+            ].map(({ id, label, people, change, ...field }) => {
+              const picked = 'processor' in field ? reasonProcessors[id]?.[0] : choices[id];
+              const value = typeof picked === 'string' ? picked : people.length === 1 ? people[0].id : '';
+              return <FormField key={id} id={'reason-role-' + id} label={label} required>
+                <EditorSelect id={'reason-role-' + id} value={value} onChange={event => change(event.target.value)}>
+                  <option value="" disabled>{people.length ? 'Choose a person' : 'No eligible employee'}</option>
+                  {people.map(user => <option key={user.id} value={user.id}>{user.name}</option>)}
+                </EditorSelect>
+              </FormField>;
+            })}
+          </fieldset>}
+          {!reasonRouting && combined && <SignerChoices form="Administrative & Payment Request" workflow={signingWorkflow} companySelected={canStartSelectedCompany} users={users} requester={currentUser} value={choices} onChange={setChoices} />}
+          {!reasonRouting && <ProcessorChoicesFields workflow={signingWorkflow} users={users} {...processors} connected={connected} />}
         </fieldset>
 
         {/* Right Column: Live A4 Document Preview */}

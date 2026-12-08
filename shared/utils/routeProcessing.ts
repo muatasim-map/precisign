@@ -24,6 +24,11 @@ export function pendingProcessing(request: RequestRecord): ProcessingAction | un
   if (request.formType === 'IT Request' && request.formData.itRequest && !request.processing?.itWork) return 'itWork';
   if (request.formType === 'Expense Claim' && request.formData.expenseClaim && !request.processing?.expenseSettlement) return 'expenseSettlement';
   if (request.formType === 'Administrative & Payment Request' && request.formData.administrativePayment) {
+    if (request.formData.administrativePayment.reason) {
+      if (request.processorHandoff?.some(task => task.taskId === 'finance') && !request.processing?.payment) return 'payment';
+      if (request.processorHandoff?.some(task => task.taskId === 'admin') && !request.processing?.adminWork) return 'adminWork';
+      return;
+    }
     if (request.formData.administrativePayment.payment && !request.processing?.payment) return 'payment';
     if (!request.processing?.adminWork) return 'adminWork';
   }
@@ -100,12 +105,14 @@ export function needsProcessingAction(request: RequestRecord, actor: UserProfile
   return (!!step && canRecordProcessing(request, actor, step)) || canRecordFinanceHold(request, actor, 'evidence') || canRecordFinanceHold(request, actor, 'resume');
 }
 
-export function processingRequiresSignature(action: ProcessingCommand) {
+export function processingRequiresSignature(action: ProcessingCommand, reason = false) {
+  if (reason && (action === 'payment' || action === 'adminWork')) return false;
   return action === 'cashPayout' || action === 'cashReceipt' || action === 'cashReceiptWaiver' || action === 'expenseSettlement';
 }
 
 export function recordProcessing(request: RequestRecord, actor: UserProfile, action: ProcessingCommand, note: string, signatureDataUrl?: string, attachment?: AttachmentItem) {
-  if (typeof note !== 'string' || !note.trim() || note.length > 2000) return { success: false, error: 'Enter a note of up to 2,000 characters.' };
+  const optionalNote = !!request.formData.administrativePayment?.reason && (action === 'payment' || action === 'adminWork');
+  if (typeof note !== 'string' || (!optionalNote && !note.trim()) || note.length > 2000) return { success: false, error: 'Enter a note of up to 2,000 characters.' };
   const at = new Date().toISOString();
   if (action === 'hold' || action === 'evidence' || action === 'resume' || action === 'correction') {
     if (!canRecordFinanceHold(request, actor, action)) return { success: false, error: 'This finance action is unavailable to you.' };
@@ -132,13 +139,13 @@ export function recordProcessing(request: RequestRecord, actor: UserProfile, act
     } };
   }
   if (!canRecordProcessing(request, actor, action) || attachment) return { success: false, error: 'This processing step is unavailable to you.' };
-  if (processingRequiresSignature(action) && !signatureDataUrl?.trim()) return { success: false, error: 'Confirm a signature before continuing.' };
+  if (processingRequiresSignature(action, !!request.formData.administrativePayment?.reason) && !signatureDataUrl?.trim()) return { success: false, error: 'Confirm a signature before continuing.' };
   return { success: true, updatedRequest: {
     ...request,
     updatedAt: at,
     processing: {
       ...request.processing,
-      [action]: { byUserId: actor.id, byName: actor.name, at, note: note.trim(), signatureDataUrl: processingRequiresSignature(action) ? signatureDataUrl : undefined },
+      [action]: { byUserId: actor.id, byName: actor.name, at, note: note.trim(), signatureDataUrl: processingRequiresSignature(action, !!request.formData.administrativePayment?.reason) ? signatureDataUrl : undefined },
     },
   } };
 }
