@@ -1,7 +1,7 @@
 import { DirectorySkeleton } from '../common/Skeletons';
 import { toast } from '../common/Toaster';
 import { PageHeader } from '../common/PageHeader';
-import { AccessRightsMatrix } from './AccessRightsMatrix';
+import { AccessRightsMatrix, type AccessRole } from './AccessRightsMatrix';
 import { canReassignProcessorTask } from '../../../../shared/utils/processorHandoff';
 import { useApp } from '../../context/AppContext';
 import { SUBMITTABLE_FORMS } from '../../../../shared/types/apiTypes';
@@ -515,6 +515,7 @@ function AccountEditor({
 
   // Track initial state to indicate unsaved changes
   const initialCompanyIds = useRef(companyIds);
+  const removedCompanies = useRef(new Set<CompanyId>());
   const initialFormGrants = useRef(formGrants);
   const initialOrganization = useRef<EmployeeOrganization>(undefined);
   const organizationChanged = Boolean(organization && initialOrganization.current && (
@@ -561,36 +562,67 @@ function AccountEditor({
 
   // Display-only summary of the draft selection.
   const totalForms = companyIds.reduce((sum, id) => sum + startableForms(id, formGrants, routeRights, account.companyPermissions).length, 0);
-  const isRouteAdmin = account.isSuperAdmin || companyIds.some(id => routeRights[id]?.companyAdmin || account.companyPermissions?.[id]?.includes('manage-routes'));
-  // Says where they can manage signing routes; organization-wide roles cover every company they can access.
-  const organizationRouteAdmin = account.isSuperAdmin;
-  const companyRouteAdmin = companyIds.filter(id => routeRights[id]?.companyAdmin || account.companyPermissions?.[id]?.includes('manage-routes'));
-  const routeAdminScope = !isRouteAdmin ? 'Cannot manage signing routes'
-    : organizationRouteAdmin ? 'Can manage signing routes across all companies'
-    : 'Can manage signing routes in ' + companyRouteAdmin.join(', ');
   const initials = account.name.trim().split(/\s+/).slice(0, 2).map(part => part.charAt(0)).join('');
+  const originalRights = account.routeRights ?? {};
+  const startable = (id: CompanyId) => startableForms(id, formGrants, routeRights, account.companyPermissions);
+  const changes = INITIAL_COMPANIES.flatMap(({ id }) => {
+    const companyAdded = !initialCompanyIds.current.includes(id) && companyIds.includes(id);
+    if (initialCompanyIds.current.includes(id) && !companyIds.includes(id)) return [id + ': access removed'];
+    if (!companyIds.includes(id)) return [];
+    const before = startableForms(id, initialFormGrants.current, originalRights, account.companyPermissions);
+    const after = startable(id);
+    return [
+      ...(companyAdded ? [id + ': access added' + (after.length === SUBMITTABLE_FORMS.length ? ' with all forms' : '')] : []),
+      ...after.filter(form => !before.includes(form) && !(companyAdded && after.length === SUBMITTABLE_FORMS.length)).map(form => id + ': can start ' + form),
+      ...before.filter(form => !after.includes(form)).map(form => id + ': can’t start ' + form),
+      ...(originalRights[id]?.companyAdmin !== routeRights[id]?.companyAdmin ? [id + ': route administration updated'] : []),
+      ...((originalRights[id]?.allFormsFinalApprover !== routeRights[id]?.allFormsFinalApprover || JSON.stringify(originalRights[id]?.finalApproverExcludedForms) !== JSON.stringify(routeRights[id]?.finalApproverExcludedForms)) ? [id + ': final approver lists updated'] : []),
+      ...(JSON.stringify(originalRights[id]?.signerSteps) !== JSON.stringify(routeRights[id]?.signerSteps) ? [id + ': signer steps updated'] : []),
+      ...(JSON.stringify(originalRights[id]?.processorTasks) !== JSON.stringify(routeRights[id]?.processorTasks) ? [id + ': processor tasks updated'] : []),
+    ];
+  });
 
-  function toggleCompany(id: CompanyId, access: 'none' | 'view' | 'submit') {
+  function toggleCompany(id: CompanyId, enabled: boolean) {
     setError('');
-    setCompanyIds(ids => access === 'none' ? ids.filter(value => value !== id) : ids.includes(id) ? ids : [...ids, id]);
-    if (access === 'none') {
-      setFormGrants(grants => {
-        const next = { ...grants };
-        delete next[id];
-        return next;
-      });
-    } else {
-      setRouteRights(current => ({ ...current, [id]: { ...current[id], submission: access === 'view' ? false : { excludedForms: [] } } }));
-    }
+    if (enabled) removedCompanies.current.delete(id);
+    else removedCompanies.current.add(id);
+    setCompanyIds(ids => enabled ? [...new Set([...ids, id])] : ids.filter(value => value !== id));
+  }
+
+  function applyRoles(scopeIds: readonly CompanyId[], roles: AccessRole[]) {
+    setError('');
+    const ids = scopeIds.filter(id => !removedCompanies.current.has(id));
+    setCompanyIds(current => [...new Set([...current, ...ids])]);
+    setRouteRights(current => {
+      const next = { ...current };
+      for (const id of ids) {
+        const grant = { ...current[id] };
+        if ((roles.includes('employee') || roles.includes('routeAdmin')) && grant.submission === undefined) {
+          const previous = formGrants[id];
+          grant.submission = { excludedForms: previous !== undefined ? SUBMITTABLE_FORMS.filter(form => !previous.includes(form)) : [] };
+        }
+        if (roles.includes('routeAdmin') && grant.companyAdmin === undefined) grant.companyAdmin = true;
+        if (roles.includes('final') && grant.allFormsFinalApprover === undefined && (account.companyPermissions?.[id]?.includes('approver') ?? true)) {
+          grant.allFormsFinalApprover = true;
+        }
+        if (Object.keys(grant).length) next[id] = grant;
+      }
+      return next;
+    });
   }
 
   function toggleForm(company: CompanyId, form: string, enabled: boolean) {
     setError('');
-    const starts = startableForms(company, formGrants, routeRights, account.companyPermissions);
+    const starts = startable(company);
+    const policy = routeRights[company]?.submission;
+    if (policy === undefined && (account.companyPermissions?.[company]?.includes('requester') ?? true)) {
+      setFormGrants(current => ({ ...current, [company]: SUBMITTABLE_FORMS.filter(value => value === form ? enabled : starts.includes(value)) }));
+      return;
+    }
     const excludedForms = SUBMITTABLE_FORMS.filter(value => value === form ? !enabled : !starts.includes(value));
     setRouteRights(current => ({
       ...current,
-      [company]: { ...current[company], submission: excludedForms.length === SUBMITTABLE_FORMS.length ? false : { excludedForms } },
+      [company]: { ...current[company], submission: { excludedForms } },
     }));
   }
 
@@ -605,7 +637,7 @@ function AccountEditor({
           ? { previous: initialOrganization.current, next: organization } : undefined;
         if (organizationUpdate && repository.updateEmployeeOrganization && !accessChanged && !useExplicitGrants) {
           await repository.updateEmployeeOrganization(account.id, organizationUpdate);
-        } else await repository.updateGrants(account.id, companyIds, formGrants, { jobTitle, routeRights: authorizedRights, organization: organizationUpdate });
+        } else await repository.updateGrants(account.id, companyIds, Object.fromEntries(Object.entries(formGrants).filter(([id]) => companyIds.includes(id as CompanyId))), { jobTitle, routeRights: authorizedRights, organization: organizationUpdate });
         onSaved(organizationUpdate ? `Organization details saved for ${account.name}.` : `Access updated for ${account.name}.`);
       } else if (mode === 'role') {
         if (!role) return;
@@ -714,20 +746,25 @@ function AccountEditor({
 
           {mode === 'access' && (
             <div className="space-y-4">
-              <label className="preci-field">Job title
-                <input value={jobTitle} maxLength={150} disabled={busy || editingLegacy} onChange={event => setJobTitle(event.target.value)} className="workspace-control min-h-10 w-full px-3" placeholder={account.role} />
-              </label>
-              {organizationSettings && organization && <EmployeeOrganizationFields account={account} accounts={accounts}
-                settings={organizationSettings} value={organization} disabled={busy} onChange={setOrganization} />}
-              {repository.getOrganization && !organizationSettings && <p className="text-sm text-workspace-muted" role="status">
-                {organizationError ? <>Couldn’t load department assignments. <button type="button" className="preci-link" onClick={() => setOrganizationAttempt(value => value + 1)}>Retry</button></> : 'Loading department assignments…'}
-              </p>}
-              <p className="text-sm text-workspace-muted">{account.isSuperAdmin ? 'Super Admin · organization-wide access' : 'Not a Super Admin · access is set per company below'}</p>
+              {account.isSuperAdmin && <p className="text-sm text-workspace-muted">Super Admin · organization-wide access</p>}
               {editingLegacy && <p className="text-sm text-workspace-muted">This account uses legacy defaults. <button type="button" className="preci-link min-h-10" onClick={() => setUseExplicitGrants(true)}>Use explicit grants</button></p>}
               <fieldset disabled={busy || editingLegacy}>
-                <AccessRightsMatrix grants={companyIds} forms={formGrants} rights={routeRights} permissions={account.companyPermissions} workflows={workflows}
-                  onCompany={toggleCompany} onSubmit={toggleForm} onRights={(id, rights) => setRouteRights(current => ({ ...current, [id]: rights }))} />
+                <AccessRightsMatrix grants={companyIds} startable={startable} rights={routeRights} permissions={account.companyPermissions} workflows={workflows}
+                  onCompany={toggleCompany} onApplyRoles={applyRoles} onSubmit={toggleForm} onRights={(id, rights) => setRouteRights(current => ({ ...current, [id]: rights }))} />
               </fieldset>
+              <details className="handoff-disclosure rounded-xl border border-slate-200 bg-white px-3">
+                <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">Job title &amp; organization</summary>
+                <div className="space-y-3 pb-3">
+                  <label className="preci-field">Job title
+                    <input value={jobTitle} maxLength={150} disabled={busy || editingLegacy} onChange={event => setJobTitle(event.target.value)} className="workspace-control min-h-10 w-full px-3" placeholder={account.role} />
+                  </label>
+                  {organizationSettings && organization && <EmployeeOrganizationFields account={account} accounts={accounts}
+                    settings={organizationSettings} value={organization} disabled={busy} onChange={setOrganization} />}
+                  {repository.getOrganization && !organizationSettings && <p className="text-sm text-workspace-muted" role="status">
+                    {organizationError ? <>Couldn’t load department assignments. <button type="button" className="preci-link" onClick={() => setOrganizationAttempt(value => value + 1)}>Retry</button></> : 'Loading department assignments…'}
+                  </p>}
+                </div>
+              </details>
             </div>
           )}
 
@@ -815,15 +852,15 @@ function AccountEditor({
             </span>
           </div> : <>
           {mode === 'access' && (
-            <p className="access-after" role="status">
-              <span className="font-semibold text-slate-800">After saving:</span>{' '}
-              {companyIds.length ? companyIds.map(id => {
-                const count = startableForms(id, formGrants, routeRights, account.companyPermissions).length;
-                return `${id}: ${count ? `${count} ${count === 1 ? 'form' : 'forms'} startable` : 'view only for submissions'}`;
-              }).join(' · ') : 'No company access'}
-              {' · '}
-              {routeAdminScope}
-            </p>
+            <div className="access-after">
+              <p role="status">{changes.length ? changes.length + (changes.length === 1 ? ' access change' : ' access changes') : accessChanged ? 'Access settings updated in draft' : organizationChanged ? 'Organization details updated in draft' : 'No unsaved access changes'}</p>
+              {changes.length > 0 && <details className="handoff-disclosure">
+                <summary className="cursor-pointer font-semibold text-slate-800">Review changes</summary>
+                <ul className="max-h-24 list-disc overflow-auto ps-5">
+                  {changes.map(change => <li key={change}>{change}</li>)}
+                </ul>
+              </details>}
+            </div>
           )}
           <button
             type="button"

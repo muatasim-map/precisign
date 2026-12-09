@@ -1,159 +1,207 @@
-import { useSlidingPill } from '../common/useSlidingPill';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { SUBMITTABLE_FORMS } from '../../../../shared/types/apiTypes';
 import { processorTaskLabels } from '../../../../shared/utils/processorHandoff';
 import type { CompanyId, RouteAccessRights, UserProfile, WorkflowConfig } from '../../types';
 
 const companies = ['PEW', 'ICCL', 'FSG'] as const;
-const formsInDisplayOrder = [...SUBMITTABLE_FORMS.slice(1), SUBMITTABLE_FORMS[0]];
+const roleOptions = {
+  employee: 'Employee',
+  routeAdmin: 'Route Admin',
+  intermediate: 'Intermediate Signer',
+  final: 'Final Approver',
+  processor: 'Processor',
+};
+export type AccessRole = keyof typeof roleOptions;
 
-export function AccessRightsMatrix({ grants, forms, rights, permissions, workflows, onCompany, onSubmit, onRights }: {
-  grants: CompanyId[]; forms: Partial<Record<CompanyId, string[]>>; rights: NonNullable<UserProfile['routeRights']>;
-  permissions?: UserProfile['companyPermissions']; workflows: WorkflowConfig[];
-  onCompany: (id: CompanyId, mode: 'none' | 'view' | 'submit') => void;
+const checkClass = 'flex min-h-10 items-center gap-2 text-sm';
+const panelClass = 'rounded-xl border border-slate-200 bg-white';
+const toggle = (items: string[], id: string, enabled: boolean) =>
+  enabled ? [...new Set([...items, id])] : items.filter(item => item !== id);
+
+export function AccessRightsMatrix({ grants, rights, permissions, workflows, startable, onCompany, onApplyRoles, onSubmit, onRights }: {
+  grants: CompanyId[];
+  rights: NonNullable<UserProfile['routeRights']>;
+  permissions?: UserProfile['companyPermissions'];
+  workflows: WorkflowConfig[];
+  startable: (id: CompanyId) => string[];
+  onCompany: (id: CompanyId, enabled: boolean) => void;
+  onApplyRoles: (ids: readonly CompanyId[], roles: AccessRole[]) => void;
   onSubmit: (id: CompanyId, form: string, enabled: boolean) => void;
   onRights: (id: CompanyId, rights: RouteAccessRights) => void;
 }) {
-  const [selected, select] = useState<CompanyId>(grants[0] ?? 'PEW');
+  const fieldId = useId();
+  const [scope, setScope] = useState<CompanyId | 'PEG'>('PEG');
+  const [roles, setRoles] = useState<AccessRole[]>([]);
+  const [showSetup, setShowSetup] = useState(false);
   const [confirmClear, setConfirmClear] = useState<CompanyId>();
-  const companySwitch = useSlidingPill();
-  // Forms with settings when the editor opens stay open for the whole edit, so a row never collapses under the cursor.
-  const [openForms, setOpenForms] = useState<Set<string>>(() => new Set(formsInDisplayOrder.filter(form => companies.some(id => grants.includes(id) && (
-    (forms[id]?.includes(form) ?? false) || (rights[id]?.signerSteps?.[form]?.length ?? 0) > 0 || (rights[id]?.processorTasks?.[form]?.length ?? 0) > 0)))));
-  const columnClass = (id: CompanyId) => id === selected ? '' : 'hidden md:table-cell';
-  const toggle = (items: string[], id: string, enabled: boolean) => enabled ? [...items, id] : items.filter(item => item !== id);
-  // Plain summary of overlapping responsibilities in one company, from the same draft values the cells edit.
-  const plural = (count: number) => count + (count === 1 ? ' form' : ' forms');
-  const maySubmitIn = (id: CompanyId) => rights[id]?.submission !== undefined
-    ? rights[id].submission !== false
-    : permissions?.[id]?.includes('requester') ?? true;
-  const canStart = (id: CompanyId, form: string) => {
-    const submission = rights[id]?.submission;
-    return submission ? !submission.excludedForms.includes(form) : maySubmitIn(id) && (forms[id]?.includes(form) ?? false);
-  };
-  const summary = (id: CompanyId) => {
-    const grant = rights[id] ?? {};
-    const starts = SUBMITTABLE_FORMS.filter(form => canStart(id, form)).length;
-    const maySign = permissions?.[id]?.includes('approver') ?? true;
-    const chosen = SUBMITTABLE_FORMS.filter(form => (grant.signerSteps?.[form]?.length ?? 0) > 0).length;
-    const byRules = SUBMITTABLE_FORMS.filter(form => grant.signerSteps?.[form] === undefined).length;
-    const signer = !maySign ? 'Signing restricted by company role'
-      : [chosen ? 'Signer steps on ' + plural(chosen) : null, byRules ? 'company signer rules on ' + plural(byRules) : null].filter(Boolean).join(', ') || 'Not in signer pickers';
-    const receives = SUBMITTABLE_FORMS.filter(form => (grant.processorTasks?.[form]?.length ?? 0) > 0).length;
-    return [
-      'Starts ' + plural(starts),
-      signer,
-      receives ? 'Receives ' + plural(receives) : null,
-      grant.companyAdmin ? 'Route admin' : null,
-    ].filter(Boolean).join(' · ');
-  };
+  const roleIds = Object.keys(roleOptions) as AccessRole[];
+
+  function applyRoles() {
+    onApplyRoles(scope === 'PEG' ? companies : [scope], roles);
+    setShowSetup(true);
+  }
 
   return <fieldset className="space-y-3">
-    <legend className="access-legend">Company access rights</legend>
-    <p className="text-xs text-workspace-muted">Each right is separate. <strong className="font-semibold text-slate-700">Start</strong> lets them submit the form. <strong className="font-semibold text-slate-700">Signer</strong> lets requesters choose them, but they can only sign a request they are assigned to. <strong className="font-semibold text-slate-700">Receive</strong> sends them the approved request.</p>
-    <div ref={companySwitch.group} role="group" aria-label="Company" className="seg-group grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1 md:hidden">
-      <span aria-hidden="true" ref={companySwitch.pill} className="seg-pill seg-pill-white" />
-      {companies.map(id => <button key={id} type="button" aria-pressed={selected === id} onClick={() => select(id)}
-        className={'handoff-segment preci-press min-h-11 rounded-md px-2 text-start text-xs ' + (selected === id ? 'font-semibold text-slate-900' : 'text-slate-600')}>
-        <span className="block">{id}</span><span className="block text-[11px] font-normal text-workspace-muted">{grants.includes(id) ? 'Granted' : 'No access'}</span>
-      </button>)}
+    <legend className="access-legend">Company access</legend>
+    <div className="space-y-3 rounded-xl border border-teal-200 bg-teal-50/40 p-3 sm:p-4">
+      <div className="preci-field">
+        <label htmlFor={fieldId}>Company</label>
+        <select id={fieldId} className="workspace-control min-h-11 w-full px-3 text-sm" value={scope}
+          onChange={event => { setScope(event.target.value as typeof scope); setShowSetup(false); }}>
+          <option value="PEG">PEG · All companies</option>
+          {companies.map(id => <option key={id} value={id}>{id}</option>)}
+        </select>
+      </div>
+      <fieldset>
+        <legend className="mb-1 text-sm font-semibold text-slate-900">Roles to add</legend>
+        <div className="grid gap-1 sm:grid-cols-2">
+          {roleIds.map(role => <label key={role} className={checkClass + ' rounded-md border border-slate-200 bg-white px-3'}>
+            <input type="checkbox" checked={roles.includes(role)} onChange={event => {
+              const enabled = event.target.checked;
+              setRoles(current => enabled ? [...current, role] : current.filter(value => value !== role));
+              setShowSetup(false);
+            }} />
+            {roleOptions[role]}
+          </label>)}
+        </div>
+      </fieldset>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-workspace-muted">Adds to the draft. Existing exceptions stay in place.</p>
+        <button type="button" className="workspace-control preci-press min-h-10 px-3 text-sm font-semibold" disabled={!roles.length}
+          onClick={applyRoles}>Apply to {scope === 'PEG' ? 'all companies' : scope}</button>
+      </div>
+      {showSetup && <p role="status" className="text-sm text-workspace-teal">
+        {roles.includes('intermediate') || roles.includes('processor')
+          ? 'Review the draft below. Choose signer steps and processor tasks in each company’s form settings.'
+          : 'Draft updated. Review the company access below, then save.'}
+      </p>}
     </div>
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white md:overflow-x-visible">
-      <table className="w-full table-fixed border-collapse text-left text-xs">
-        <caption className="sr-only">Effective access by company and form</caption>
-        <thead className="bg-slate-50">
-          <tr><th scope="col" className="access-sticky-head w-[35%] p-3 md:w-1/4">Access right</th>{companies.map(id => <th scope="col" className={'access-sticky-head p-3 ' + columnClass(id)} key={id}>{id}</th>)}</tr>
-        </thead>
-        <tbody className="divide-y divide-slate-200">
-          <tr><th scope="row" className="p-3">Company access</th>{companies.map(id => <td key={id} className={'p-3 ' + columnClass(id)}>
-            <select aria-label={id + ' access'} className="workspace-control min-h-10 w-full px-2"
-              value={!grants.includes(id) ? 'none' : rights[id]?.submission || SUBMITTABLE_FORMS.some(form => canStart(id, form)) ? 'submit' : 'view'}
-              onChange={event => onCompany(id, event.target.value as 'none' | 'view' | 'submit')}>
-              <option value="none">No access</option>
-              <option value="submit">{grants.includes(id) ? 'Can submit' : 'Grant access and enable all forms'}</option>
-              <option value="view">View only</option>
-            </select>
-            {grants.includes(id) && rights[id]?.submission !== false &&
-              (rights[id]?.submission === undefined || rights[id].submission.excludedForms.length > 0) &&
-              <button type="button" className="preci-link mt-1 min-h-9" onClick={() => onCompany(id, 'submit')}>Enable all forms</button>}
-          </td>)}</tr>
-          <tr><th scope="row" className="p-3">Company Admin</th>{companies.map(id => <td key={id} className={'p-3 ' + columnClass(id)}>
-            {grants.includes(id) ? <label className="flex min-h-10 items-center gap-2">
-              <input type="checkbox" checked={rights[id]?.companyAdmin === true} onChange={event => onRights(id, { ...rights[id], companyAdmin: event.target.checked })} /> Manage {id} signing routes
-            </label> : '—'}
-          </td>)}</tr>
-          <tr><th scope="row" className="p-3">Final approver</th>{companies.map(id => <td key={id} className={'p-3 ' + columnClass(id)}>
-            {grants.includes(id) ? <label className="flex min-h-10 items-center gap-2">
-              <input type="checkbox" checked={rights[id]?.allFormsFinalApprover === true}
-                onChange={event => onRights(id, { ...rights[id], allFormsFinalApprover: event.target.checked })} />
-              Include in all {id} final approver lists
-            </label> : '—'}
-          </td>)}</tr>
-          <tr><th scope="row" className="p-3">Responsibilities</th>{companies.map(id => <td key={id} className={'p-3 text-workspace-muted ' + columnClass(id)}>
-            {grants.includes(id) ? summary(id) : '—'}
-          </td>)}</tr>
-          <tr><th scope="row" className="p-3">Signer picker</th>{companies.map(id => <td key={id} className={'p-3 ' + columnClass(id)}>
-            {grants.includes(id) && (confirmClear === id
-              ? <div role="alert" className="handoff-enter space-y-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-amber-900">
-                <p>Remove {id} signer steps from all {SUBMITTABLE_FORMS.length} forms? Requesters won’t be able to choose this person until steps are added again. Requests already assigned to them aren’t changed. This applies when you save access.</p>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className="workspace-control preci-press min-h-9 px-3 font-semibold" onClick={() => { setConfirmClear(undefined); onRights(id, {
-                    ...rights[id], signerSteps: Object.fromEntries(SUBMITTABLE_FORMS.map(form => [form, []])),
-                  }); }}>Remove from all forms</button>
-                  <button type="button" className="preci-link min-h-9 px-2" onClick={() => setConfirmClear(undefined)}>Keep</button>
-                </div>
+
+    {companies.map(id => {
+      const grant = rights[id] ?? {};
+      const hasAccess = grants.includes(id);
+      const starts = startable(id);
+      const maySign = permissions?.[id]?.includes('approver') ?? true;
+      const inheritedRouteAdmin = permissions?.[id]?.includes('manage-routes') === true;
+      const signerForms = Object.values(grant.signerSteps ?? {}).filter(steps => steps.length > 0).length;
+      const processorForms = Object.values(grant.processorTasks ?? {}).filter(tasks => tasks.length > 0).length;
+      const companySummary = [
+        starts.length ? 'Starts ' + starts.length + (starts.length === 1 ? ' form' : ' forms') : 'Can’t start forms',
+        grant.companyAdmin || inheritedRouteAdmin ? 'Route admin' : null,
+        maySign && grant.allFormsFinalApprover ? 'Final approver' : null,
+        maySign && signerForms ? 'Signer steps on ' + signerForms + (signerForms === 1 ? ' form' : ' forms') : null,
+        processorForms ? 'Processor tasks on ' + processorForms + (processorForms === 1 ? ' form' : ' forms') : null,
+      ].filter(Boolean).join(' · ');
+
+      return <div key={id} className={panelClass + ' relative'}>
+        <label className="absolute start-3 top-1 flex h-10 w-9 items-center justify-center">
+          <input type="checkbox" checked={hasAccess} onChange={event => onCompany(id, event.target.checked)} />
+          <span className="sr-only">Grant {id} company access</span>
+        </label>
+        <details className="handoff-disclosure">
+          <summary className="min-h-12 cursor-pointer py-3 pe-3 ps-14">
+            <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+              <strong className="text-sm text-slate-900">{id}</strong>
+              <span className="text-xs text-workspace-muted">{hasAccess ? companySummary : 'No access'}</span>
+            </span>
+          </summary>
+          {hasAccess ? <div className="space-y-4 border-t border-slate-200 p-3 sm:p-4">
+            <fieldset className="grid gap-x-4 sm:grid-cols-2">
+              <legend className="text-sm font-semibold text-slate-900">Company-wide permissions</legend>
+              <label className={checkClass}>
+                <input type="checkbox" checked={grant.companyAdmin === true || inheritedRouteAdmin} disabled={inheritedRouteAdmin}
+                  onChange={event => onRights(id, { ...grant, companyAdmin: event.target.checked })} />
+                Manage signing routes{inheritedRouteAdmin && ' (existing company grant)'}
+              </label>
+              <label className={checkClass}>
+                <input type="checkbox" checked={grant.allFormsFinalApprover === true} disabled={!maySign}
+                  onChange={event => onRights(id, { ...grant, allFormsFinalApprover: event.target.checked })} />
+                Include in final approver lists
+              </label>
+            </fieldset>
+
+            <fieldset>
+              <legend className="text-sm font-semibold text-slate-900">Start forms</legend>
+              <div className="mt-1 grid gap-x-4 sm:grid-cols-2">
+                {SUBMITTABLE_FORMS.map(form => {
+                  const enabled = starts.includes(form);
+                  const source = grant.submission === false || grant.submission?.excludedForms.includes(form)
+                    ? 'Blocked for this person' : grant.submission ? 'Included by all-forms access' : enabled ? 'Existing form grant' : null;
+                  return <label key={form} className={checkClass + ' py-1'}>
+                    <input type="checkbox" checked={enabled} onChange={event => onSubmit(id, form, event.target.checked)} />
+                    <span>{form}{source && <span className="block text-xs text-workspace-muted">{source}</span>}</span>
+                  </label>;
+                })}
               </div>
-              : <button type="button" className="workspace-control preci-press min-h-9 px-2.5 text-start text-xs font-semibold text-slate-700" onClick={() => setConfirmClear(id)}>Remove from all signer pickers…</button>)}
-          </td>)}</tr>
-          {formsInDisplayOrder.map(form => {
-            // A form with nothing set for this person (in any company they can access) starts collapsed.
-            if (!openForms.has(form)) return <tr key={form}>
-              <th scope="row" className="break-words p-3 align-top"><span className="access-sticky-row">{form}</span></th>
-              <td colSpan={companies.length} className="p-3 text-workspace-muted">
-                <span className="me-2">Form exceptions and route permissions</span>
-                <button type="button" aria-expanded="false" className="preci-link min-h-9 text-xs" onClick={() => setOpenForms(current => new Set(current).add(form))}>Show settings</button>
-              </td>
-            </tr>;
-            return <tr key={form}>
-            <th scope="row" className="break-words p-3 align-top"><span className="access-sticky-row">{form}</span></th>
-            {companies.map(id => {
-              const grant = rights[id] ?? {};
-              const steps = workflows.find(workflow => workflow.companyId === id && workflow.formType === form)?.stages ?? [];
-              const signerIds = grant.signerSteps?.[form];
-              const taskIds = grant.processorTasks?.[form] ?? [];
-              const maySign = permissions?.[id]?.includes('approver') ?? true;
-              const setSignerIds = (values?: string[]) => {
-                const signerSteps = { ...grant.signerSteps };
-                if (values) signerSteps[form] = values;
-                else delete signerSteps[form];
-                onRights(id, { ...grant, signerSteps });
-              };
-              return <td key={id} className={'space-y-2 p-2 align-top md:p-3 ' + columnClass(id)}>
-                {grants.includes(id) ? <>
-                  <label className="flex min-h-10 items-center gap-2">
-                    <input type="checkbox" checked={canStart(id, form)} onChange={event => onSubmit(id, form, event.target.checked)} />
-                    Can start this form
-                  </label>
-                  <details className="handoff-disclosure rounded-md bg-slate-50 p-2">
-                    <summary className="leading-5"><span>Can be chosen as signer<span className="block text-workspace-muted">{!maySign ? 'Restricted by company role' : signerIds === undefined ? 'Follows company rules' : signerIds.length ? ('Limited to ' + signerIds.length + (signerIds.length === 1 ? ' step' : ' steps')) : 'Not offered'}</span></span></summary>
-                    <label className="flex min-h-10 items-center gap-2"><input type="checkbox" checked={signerIds !== undefined} onChange={event => setSignerIds(event.target.checked ? [] : undefined)} /> Limit to specific steps</label>
-                    {signerIds !== undefined && (!steps.length ? <p>Configure a route to choose its steps.</p> : steps.map(step => <label key={step.id} className="flex min-h-10 items-center gap-2">
-                      <input type="checkbox" checked={signerIds.includes(step.id)} onChange={event => setSignerIds(toggle(signerIds, step.id, event.target.checked))} />{step.name}
-                    </label>))}
-                  </details>
-                  <details className="handoff-disclosure rounded-md bg-slate-50 p-2">
-                    <summary className="leading-5"><span>Can receive the approved request<span className="block text-workspace-muted">{taskIds.length ? Object.entries(processorTaskLabels(form)).filter(([task]) => taskIds.includes(task)).map(([, label]) => label).join(', ') : 'Not offered'}</span></span></summary>
-                    {Object.entries(processorTaskLabels(form)).map(([task, label]) => <label key={task} className="flex min-h-10 items-center gap-2">
-                      <input type="checkbox" checked={taskIds.includes(task)} onChange={event => onRights(id, { ...grant, processorTasks: { ...grant.processorTasks, [form]: toggle(taskIds, task, event.target.checked) } })} />{label}
-                    </label>)}
-                  </details>
-                </> : <span className="text-workspace-muted">—</span>}
-              </td>;
-            })}
-          </tr>;
-          })}
-        </tbody>
-      </table>
-    </div>
+              {starts.length < SUBMITTABLE_FORMS.length &&
+                <button type="button" className="preci-link min-h-10 text-sm" onClick={() => onRights(id, { ...grant, submission: { excludedForms: [] } })}>Enable all forms</button>}
+            </fieldset>
+
+            <section className="space-y-2 border-t border-slate-200 pt-3" aria-label={id + ' signing and processing'}>
+              <h3 className="text-sm font-semibold text-slate-900">Signing & processing by form</h3>
+              {SUBMITTABLE_FORMS.map(form => {
+                const workflow = workflows.find(item => item.companyId === id && item.formType === form);
+                const steps = workflow?.stages ?? [];
+                const signerIds = grant.signerSteps?.[form];
+                const taskIds = grant.processorTasks?.[form] ?? [];
+                const reasonBased = Boolean(workflow?.adminReasonRoutes);
+                const labels = processorTaskLabels(form, reasonBased);
+                const offeredTasks = Object.entries(labels).filter(([task]) =>
+                  reasonBased || taskIds.includes(task) || workflow?.processorTasks?.some(item => item.id === task));
+                const setSignerIds = (values?: string[]) => {
+                  const signerSteps = { ...grant.signerSteps };
+                  if (values) signerSteps[form] = values;
+                  else delete signerSteps[form];
+                  onRights(id, { ...grant, signerSteps });
+                };
+                return <details key={form} className="handoff-disclosure rounded-lg bg-slate-50 px-3">
+                  <summary className="min-h-10 cursor-pointer py-2 text-sm">{form}</summary>
+                  <div className="grid gap-3 pb-3 sm:grid-cols-2">
+                    <fieldset>
+                      <legend className="text-sm font-medium text-slate-900">Signing</legend>
+                      <p className="text-xs text-workspace-muted">{maySign ? signerIds === undefined ? 'Follows signing route rules' : signerIds.length ? 'Selected steps only' : 'No steps selected' : 'Restricted by existing company grant'}</p>
+                      {grant.allFormsFinalApprover && maySign && !reasonBased && <label className={checkClass}>
+                        <input type="checkbox" checked={!grant.finalApproverExcludedForms?.includes(form)} onChange={event => onRights(id, {
+                          ...grant, finalApproverExcludedForms: toggle(grant.finalApproverExcludedForms ?? [], form, !event.target.checked),
+                        })} />
+                        <span>Include through Final Approver role{grant.finalApproverExcludedForms?.includes(form) &&
+                          <span className="block text-xs text-workspace-muted">Blocked for this person’s role</span>}</span>
+                      </label>}
+                      <label className={checkClass}><input type="checkbox" checked={signerIds !== undefined} disabled={!maySign}
+                        onChange={event => setSignerIds(event.target.checked ? [] : undefined)} /> Choose specific steps</label>
+                      {signerIds !== undefined && (!steps.length ? <p className="text-xs text-workspace-muted">Configure a signing route to choose steps.</p>
+                        : steps.map(step => <label key={step.id} className={checkClass}>
+                          <input type="checkbox" checked={signerIds.includes(step.id)} disabled={!maySign}
+                            onChange={event => setSignerIds(toggle(signerIds, step.id, event.target.checked))} />{step.name}
+                        </label>))}
+                    </fieldset>
+                    <fieldset>
+                      <legend className="text-sm font-medium text-slate-900">Processing</legend>
+                      {reasonBased && <p className="text-xs text-workspace-muted">The named processor lists for each reason are managed in Signing routes.</p>}
+                      {!offeredTasks.length && <p className="text-xs text-workspace-muted">No processor tasks configured.</p>}
+                      {offeredTasks.map(([task, label]) => <label key={task} className={checkClass}>
+                        <input type="checkbox" checked={taskIds.includes(task)} onChange={event => onRights(id, {
+                          ...grant, processorTasks: { ...grant.processorTasks, [form]: toggle(taskIds, task, event.target.checked) },
+                        })} />{label}
+                      </label>)}
+                    </fieldset>
+                  </div>
+                </details>;
+              })}
+              {confirmClear === id ? <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                <p>Remove form signing steps and company-wide final approver access for {id}? Existing assignments stay in place.</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="workspace-control min-h-10 px-3" onClick={() => {
+                    onRights(id, { ...grant, allFormsFinalApprover: false, signerSteps: Object.fromEntries(SUBMITTABLE_FORMS.map(form => [form, []])) });
+                    setConfirmClear(undefined);
+                  }}>Remove signer access</button>
+                  <button type="button" className="preci-link min-h-10 px-2" onClick={() => setConfirmClear(undefined)}>Keep</button>
+                </div>
+              </div> : <button type="button" className="preci-link min-h-10 text-sm" disabled={!maySign} onClick={() => setConfirmClear(id)}>Remove from signer pickers…</button>}
+            </section>
+          </div> : <p className="border-t border-slate-200 p-3 text-sm text-workspace-muted">Grant {id} access to edit its permissions.</p>}
+        </details>
+      </div>;
+    })}
   </fieldset>;
 }

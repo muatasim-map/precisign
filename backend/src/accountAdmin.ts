@@ -378,11 +378,17 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
       if (routeRights !== undefined) {
         fields(routeRights, companyIds);
         for (const rights of Object.values(routeRights) as Record<string, unknown>[]) {
-          fields(rights, ['companyAdmin', 'allFormsFinalApprover', 'signerSteps', 'processorTasks', 'submission']);
+          fields(rights, ['companyAdmin', 'allFormsFinalApprover', 'finalApproverExcludedForms', 'signerSteps', 'processorTasks', 'submission']);
           if (rights.companyAdmin !== undefined && typeof rights.companyAdmin !== 'boolean') throw new RequestError(400, 'Invalid company admin grant.');
           for (const [kind, scoped] of Object.entries(rights)) {
             if (kind === 'allFormsFinalApprover' && typeof scoped !== 'boolean') throw new RequestError(400, 'Invalid final approver grant.');
             if (kind === 'companyAdmin' || kind === 'allFormsFinalApprover') continue;
+            if (kind === 'finalApproverExcludedForms') {
+              if (!Array.isArray(scoped) || scoped.some(form => !forms.includes(form)) || new Set(scoped).size !== scoped.length) {
+                throw new RequestError(400, 'Invalid final approver form exceptions.');
+              }
+              continue;
+            }
             if (kind === 'submission') {
               if (scoped === false) continue;
               fields(scoped, ['excludedForms']);

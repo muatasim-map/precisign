@@ -95,6 +95,8 @@ test('all-form final approver grant extends final dropdowns within one company',
   const config = { ...workflow, signerSelection: undefined };
   assert.ok(signerOptions(config, config.stages[1], [...people, person].filter(user => user !== people[4]), 'requester').some(user => user.id === person.id));
   assert.equal(signerOptions(config, config.stages[0], [person], 'requester').length, 0);
+  const excluded = { ...person, routeRights: { PEW: { allFormsFinalApprover: true, finalApproverExcludedForms: [config.formType] } } };
+  assert.deepEqual(signerOptions(config, config.stages[1], [excluded], 'requester'), []);
   assert.equal(signerOptions(config, config.stages[1], [person], person.id).length, 0);
   assert.equal(signerOptions({ ...config, companyId: 'ICCL' }, config.stages[1], [person], 'requester').length, 0);
 });

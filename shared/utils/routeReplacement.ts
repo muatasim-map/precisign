@@ -1,5 +1,5 @@
 import type { RequestRecord, UserProfile, ApprovalHistoryItem } from '../types/index';
-import { canAppearAsSigner, canBeAssignedApproval, canUserAccessCompany } from './companyAccess';
+import { canAppearAsSigner, canBeAssignedApproval, canUserAccessCompany, hasAllFormsFinalApproverGrant } from './companyAccess';
 import { canConfigureSigningRoutes } from './workflowAdministration';
 
 function event(request: RequestRecord, actor: UserProfile, action: ApprovalHistoryItem['action'], comments: string): ApprovalHistoryItem {
@@ -24,8 +24,8 @@ export function canChooseReplacement(request: RequestRecord, stageId: string, ta
   if (usesConfiguredBackups(request) && request.workflowConfig.signerSelection !== 'company-directory') {
     return backups.includes(target.id) && canBeAssignedApproval(target, request.companyId);
   }
-  if (stage.isFinalApproval && target.routeRights?.[request.companyId]?.allFormsFinalApprover) {
-    return canBeAssignedApproval(target, request.companyId);
+  if (stage.isFinalApproval && hasAllFormsFinalApproverGrant(target, request.companyId, request.formType)) {
+    return true;
   }
   return canAppearAsSigner(target, request.companyId, request.formType, stageId)
     && (stage.eligibleSignerIds === undefined || stage.eligibleSignerIds.includes(target.id) || backups.includes(target.id));

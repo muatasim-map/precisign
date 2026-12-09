@@ -32,7 +32,7 @@ export function EmployeeOrganizationFields({ account, accounts, settings, value,
   return <fieldset disabled={disabled} className="space-y-3 rounded-lg border border-workspace-line p-3">
     <legend className="px-1 text-sm font-semibold">Department & position</legend>
     <div className="grid gap-3 sm:grid-cols-2">
-      <div className="preci-field"><label htmlFor={fieldId + '-company'}>Department company</label>
+      <div className="preci-field"><label htmlFor={fieldId + '-company'}>Company</label>
         <select id={fieldId + '-company'} className={control} value={company} onChange={event => { setCompany(event.target.value as CompanyId); setAdding(false); }}>
           {INITIAL_COMPANIES.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name}</option>)}
         </select>

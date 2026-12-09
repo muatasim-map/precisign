@@ -44,6 +44,11 @@ export function canBeAssignedApproval(user: UserProfile, companyId: CompanyId): 
   return hasCompanyPermission(user, companyId, 'approver', true);
 }
 
+export function hasAllFormsFinalApproverGrant(user: UserProfile, companyId: CompanyId, form: string) {
+  const rights = user.routeRights?.[companyId];
+  return rights?.allFormsFinalApprover === true && !rights.finalApproverExcludedForms?.includes(form) && canBeAssignedApproval(user, companyId);
+}
+
 export function canAppearAsSigner(user: UserProfile, company: CompanyId, form: string, stageId: string) {
   return canBeAssignedApproval(user, company)
     && (user.routeRights?.[company]?.signerSteps?.[form]?.includes(stageId) ?? true);

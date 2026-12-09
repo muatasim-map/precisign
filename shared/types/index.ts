@@ -42,6 +42,7 @@ export interface CompanyRoleAssignment {
 export interface RouteAccessRights {
   companyAdmin?: boolean;
   allFormsFinalApprover?: boolean;
+  finalApproverExcludedForms?: string[];
   submission?: false | { excludedForms: string[] };
   signerSteps?: Record<string, string[]>;
   processorTasks?: Record<string, string[]>;
