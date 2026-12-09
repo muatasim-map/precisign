@@ -63,6 +63,7 @@ export type StaffRole = 'Employee' | 'Admin' | 'IT' | 'Finance';
 export type EditableStaffRole = StaffRole | 'Director';
 
 export type AccountRouteAccessUpdate = Pick<UserProfile, 'jobTitle' | 'routeRights'>;
+export type AccountGrantsUpdate = AccountRouteAccessUpdate & { organization?: import('../../../shared/types/organization').EmployeeOrganizationUpdate };
 
 export interface AccountDirectoryEntry extends AccountRouteAccessUpdate {
   companyId?: CompanyId;
@@ -95,7 +96,8 @@ export interface IAccountAdministrationRepository extends IPreciSignRepository {
   setEmailNotification?(event: string, enabled: boolean): Promise<void>;
   listAccounts(): Promise<AccountDirectoryEntry[]>;
   updateAccount(id: string, update: { name?: string; email?: string; isDisabled?: boolean; role?: EditableStaffRole }): Promise<void>;
-  updateGrants(id: string, companyIds: CompanyId[], formsByCompany: Partial<Record<CompanyId, string[]>>, access?: AccountRouteAccessUpdate): Promise<void>;
+  updateGrants(id: string, companyIds: CompanyId[], formsByCompany: Partial<Record<CompanyId, string[]>>, access?: AccountGrantsUpdate): Promise<void>;
+  updateEmployeeOrganization?(id: string, organization: NonNullable<AccountGrantsUpdate['organization']>): Promise<void>;
   createResetLink(id: string): Promise<string>;
   registerUser?(details: { name: string; email: string; department: string; password: string; role?: StaffRole }): Promise<void>;
 }

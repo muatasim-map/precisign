@@ -35,6 +35,8 @@ import type { CompanyId } from '../../types';
 import { INITIAL_COMPANIES } from '../../data/seedData';
 import { companyForms } from '../library/FormsLibraryView';
 import { OrganizationPanel } from './OrganizationPanel';
+import { EmployeeOrganizationFields } from './EmployeeOrganizationFields';
+import type { EmployeeOrganization, OrganizationSettings } from '../../../../shared/types/organization';
 import { EmailNotificationsPanel } from './EmailNotificationsPanel';
 import { AccessRolesPanel } from './AccessRolesPanel';
 
@@ -140,6 +142,8 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
         )}
       </div>
 
+      {accounts && repository.getOrganization && repository.saveOrganization &&
+        <OrganizationPanel accounts={accounts} repository={repository} />}
 
       {loadError && (
         <div role="alert" className="preci-error flex flex-wrap items-center justify-between gap-2 p-4">
@@ -435,8 +439,6 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
         </ul>
       </div>
 
-      {accounts && repository.getOrganization && repository.saveOrganization &&
-        <OrganizationPanel accounts={accounts} repository={repository} />}
       {repository.getEmailNotifications && repository.setEmailNotification && <EmailNotificationsPanel repository={repository} />}
       {accounts && repository.listAccessRoles && repository.saveAccessRole && repository.assignAccessRoles &&
         <AccessRolesPanel accounts={accounts} onSaved={async () => { await refresh(); }} repository={repository as Required<Pick<IAccountAdministrationRepository, 'listAccessRoles' | 'saveAccessRole' | 'assignAccessRoles'>>} />}
@@ -444,6 +446,7 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
       {editor && (
         <AccountEditor
           editor={editor}
+          accounts={accounts ?? []}
           repository={repository}
           onClose={() => setEditor(null)}
           onSaved={message => {
@@ -475,11 +478,13 @@ export function AccountDirectoryView({ repository }: { repository: IAccountAdmin
 
 function AccountEditor({
   editor,
+  accounts,
   repository,
   onClose,
   onSaved,
 }: {
   editor: Editor;
+  accounts: AccountDirectoryEntry[];
   repository: IAccountAdministrationRepository;
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -498,6 +503,10 @@ function AccountEditor({
   const [companyIds, setCompanyIds] = useState<CompanyId[]>(account.companyGrants ?? legacyCompanies);
   const [formGrants, setFormGrants] = useState<FormGrants>(account.formGrants ?? Object.fromEntries(legacyCompanies.map(id => [id, [...SUBMITTABLE_FORMS]])));
   const [jobTitle, setJobTitle] = useState(account.jobTitle ?? '');
+  const [organizationSettings, setOrganizationSettings] = useState<OrganizationSettings>();
+  const [organization, setOrganization] = useState<EmployeeOrganization>();
+  const [organizationError, setOrganizationError] = useState(false);
+  const [organizationAttempt, setOrganizationAttempt] = useState(0);
   const [routeRights, setRouteRights] = useState<NonNullable<UserProfile['routeRights']>>(account.routeRights ?? {});
   const [resetLink, setResetLink] = useState('');
   const [busy, setBusy] = useState(false);
@@ -505,12 +514,37 @@ function AccountEditor({
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   // Track initial state to indicate unsaved changes
-  const initialCompanyIds = useRef(account.companyGrants ?? []);
-  const initialFormGrants = useRef(account.formGrants ?? {});
-  const isDirty = mode === 'access' && (
+  const initialCompanyIds = useRef(companyIds);
+  const initialFormGrants = useRef(formGrants);
+  const initialOrganization = useRef<EmployeeOrganization>(undefined);
+  const organizationChanged = Boolean(organization && initialOrganization.current && (
+    organization.managerId !== initialOrganization.current.managerId ||
+    organization.departments.length !== initialOrganization.current.departments.length ||
+    organization.departments.some(item => !initialOrganization.current?.departments.some(saved => saved.departmentId === item.departmentId && saved.position === item.position))
+  ));
+  const accessChanged = mode === 'access' && (
     JSON.stringify(companyIds.slice().sort()) !== JSON.stringify(initialCompanyIds.current.slice().sort()) ||
     JSON.stringify(formGrants) !== JSON.stringify(initialFormGrants.current) || jobTitle !== (account.jobTitle ?? '') || JSON.stringify(routeRights) !== JSON.stringify(account.routeRights ?? {})
   );
+  const isDirty = accessChanged || organizationChanged;
+
+  useEffect(() => {
+    if (mode !== 'access' || !repository.getOrganization) return;
+    let active = true;
+    setOrganizationError(false);
+    void repository.getOrganization().then(settings => {
+      if (!active) return;
+      const initial = {
+        departments: settings.memberships.filter(membership => membership.employeeId === account.id)
+          .map(({ departmentId, position }) => ({ departmentId, position })),
+        managerId: settings.reporting.find(item => item.employeeId === account.id)?.managerId ?? null,
+      };
+      initialOrganization.current = initial;
+      setOrganization(initial);
+      setOrganizationSettings(settings);
+    }, () => { if (active) setOrganizationError(true); });
+    return () => { active = false; };
+  }, [mode, repository, account.id, organizationAttempt]);
 
   // Closing with unsaved access edits asks first instead of silently discarding them.
   function requestClose() {
@@ -561,14 +595,18 @@ function AccountEditor({
   }
 
   async function save() {
-    if (busy || resetLink || (mode === 'access' && editingLegacy)) return;
+    if (busy || resetLink || (mode === 'access' && editingLegacy && !organizationChanged)) return;
     setBusy(true);
     setError('');
     try {
       if (mode === 'access') {
         const authorizedRights = Object.fromEntries(Object.entries(routeRights).filter(([id]) => companyIds.includes(id as CompanyId)));
-        await repository.updateGrants(account.id, companyIds, formGrants, { jobTitle, routeRights: authorizedRights });
-        onSaved(`Access updated for ${account.name}.`);
+        const organizationUpdate = organizationChanged && organization && initialOrganization.current
+          ? { previous: initialOrganization.current, next: organization } : undefined;
+        if (organizationUpdate && repository.updateEmployeeOrganization && !accessChanged && !useExplicitGrants) {
+          await repository.updateEmployeeOrganization(account.id, organizationUpdate);
+        } else await repository.updateGrants(account.id, companyIds, formGrants, { jobTitle, routeRights: authorizedRights, organization: organizationUpdate });
+        onSaved(organizationUpdate ? `Organization details saved for ${account.name}.` : `Access updated for ${account.name}.`);
       } else if (mode === 'role') {
         if (!role) return;
         await repository.updateAccount(account.id, { role });
@@ -597,7 +635,7 @@ function AccountEditor({
     }
   }
 
-  const submitLabel = mode === 'access' ? 'Save access'
+  const submitLabel = mode === 'access' ? organizationChanged ? 'Save changes' : 'Save access'
     : mode === 'name' ? 'Save name'
     : mode === 'email' ? 'Save email'
     : mode === 'role' ? 'Save role'
@@ -679,6 +717,11 @@ function AccountEditor({
               <label className="preci-field">Job title
                 <input value={jobTitle} maxLength={150} disabled={busy || editingLegacy} onChange={event => setJobTitle(event.target.value)} className="workspace-control min-h-10 w-full px-3" placeholder={account.role} />
               </label>
+              {organizationSettings && organization && <EmployeeOrganizationFields account={account} accounts={accounts}
+                settings={organizationSettings} value={organization} disabled={busy} onChange={setOrganization} />}
+              {repository.getOrganization && !organizationSettings && <p className="text-sm text-workspace-muted" role="status">
+                {organizationError ? <>Couldn’t load department assignments. <button type="button" className="preci-link" onClick={() => setOrganizationAttempt(value => value + 1)}>Retry</button></> : 'Loading department assignments…'}
+              </p>}
               <p className="text-sm text-workspace-muted">{account.isSuperAdmin ? 'Super Admin · organization-wide access' : 'Not a Super Admin · access is set per company below'}</p>
               {editingLegacy && <p className="text-sm text-workspace-muted">This account uses legacy defaults. <button type="button" className="preci-link min-h-10" onClick={() => setUseExplicitGrants(true)}>Use explicit grants</button></p>}
               <fieldset disabled={busy || editingLegacy}>
@@ -796,7 +839,7 @@ function AccountEditor({
               className={`workspace-primary preci-press min-h-10 px-4 text-sm font-semibold ${
                 mode === 'status' && !account.isDisabled ? 'preci-danger bg-rose-700 hover:bg-rose-800 text-white' : ''
               }`}
-              disabled={busy || (mode === 'access' && editingLegacy)}
+              disabled={busy || (mode === 'access' && editingLegacy && !organizationChanged)}
             >
               <span className="morph-stack">
                 <span className="morph-face" data-active={!busy} aria-hidden={busy || undefined}>{submitLabel}</span>

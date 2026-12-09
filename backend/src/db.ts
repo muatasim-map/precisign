@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-export const schemaVersion = 20;
+export const schemaVersion = 21;
 
 function readSchemaVersion(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -234,6 +234,13 @@ function migrate(db: Pick<DatabaseSync, 'exec'>, version: number) {
       employee_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       PRIMARY KEY(department_id, employee_id)
     );
+  `);
+  if (version < 21) db.exec(`
+    ALTER TABLE organization_memberships ADD COLUMN position TEXT NOT NULL DEFAULT 'employee' CHECK(position IN ('employee', 'manager'));
+    WITH starter(name) AS (VALUES ('Accounts'), ('Operations'), ('GRO'), ('IT'), ('HR'), ('Purchase'))
+    INSERT INTO organization_departments (id, company_id, name)
+      SELECT 'starter-' || c.id || '-' || lower(s.name), c.id, s.name FROM companies c CROSS JOIN starter s
+      WHERE c.id IN ('PEW', 'ICCL', 'FSG') AND NOT EXISTS (SELECT 1 FROM organization_departments d WHERE d.company_id=c.id);
   `);
   if (version < schemaVersion) db.exec(`PRAGMA user_version = ${schemaVersion};`);
 }

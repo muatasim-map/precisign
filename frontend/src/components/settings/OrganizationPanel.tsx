@@ -37,7 +37,7 @@ export function OrganizationPanel({ accounts, repository }: { accounts: AccountD
 
   return <details className="rounded-xl border border-slate-200 bg-white p-4"
     onToggle={event => { if (event.currentTarget.open && !data && !busy) void save(); }}>
-    <summary className="cursor-pointer font-semibold">Companies &amp; departments</summary>
+    <summary className="cursor-pointer font-semibold">Department Master</summary>
     <p role="status" className="mt-2 text-sm">{busy ? 'Updating…' : feedback}</p>
     {!data && !busy && <button type="button" className={control} onClick={() => void save()}>Load organization</button>}
     {data && <fieldset disabled={busy} className="space-y-4">

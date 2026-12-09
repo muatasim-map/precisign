@@ -92,10 +92,30 @@ test('super-admin directory preserves identity, revokes sessions, and clears acc
       assert.equal((await change('reporting', { employeeId: created.id, managerId: userId })).status, 204);
       assert.equal((await change('reporting', { employeeId: userId, managerId: created.id })).status, 409);
       const settings = await (await fetch(organization, { headers: { Cookie: admin } })).json();
-      assert.deepEqual(settings.departments.map((department: { headId: string }) => department.headId), [userId, userId]);
+      assert.deepEqual(settings.departments.filter((department: { name: string }) => department.name === 'Quality').map((department: { headId: string }) => department.headId), [userId, userId]);
+      assert.deepEqual(settings.departments.filter((department: { companyId: string; name: string }) => department.companyId === 'FSG').map((department: { name: string }) => department.name), ['Accounts', 'GRO', 'HR', 'IT', 'Operations', 'Purchase']);
       assert.deepEqual(settings.companyManagers, [{ companyId: 'PEW', managerId: userId }]);
       assert.deepEqual(settings.reporting, [{ employeeId: created.id, managerId: userId }]);
       assert.equal(settings.memberships.length, 2);
+      const previous = { departments: [
+        { departmentId: 'PEW-quality', position: 'employee' }, { departmentId: 'ICCL-quality', position: 'employee' },
+      ], managerId: userId };
+      const next = { departments: [
+        { departmentId: 'PEW-quality', position: 'manager' }, { departmentId: 'starter-FSG-accounts', position: 'employee' },
+      ], managerId: null };
+      const saveAssignments = (from: unknown, to: unknown, cookie = admin) => fetch(`${base}/${created.id}/grants`, {
+        method: 'PUT', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ organization: { previous: from, next: to } }),
+      });
+      const grantsBefore = await execute('SELECT * FROM account_access WHERE user_id=?', created.id);
+      assert.equal((await saveAssignments(previous, next, user)).status, 403);
+      assert.equal((await saveAssignments(previous, { ...next, managerId: created.id })).status, 409);
+      assert.equal((await saveAssignments(previous, next)).status, 204, 'A rejected save leaves assignments intact');
+      assert.equal((await saveAssignments(previous, next)).status, 409, 'Older editors cannot overwrite newer assignments');
+      const updated = await (await fetch(organization, { headers: { Cookie: admin } })).json();
+      assert.deepEqual(updated.memberships.map(({ employeeId: _, ...assignment }: { employeeId: string }) => assignment).sort((a: { departmentId: string }, b: { departmentId: string }) => a.departmentId.localeCompare(b.departmentId)), next.departments);
+      assert.deepEqual(updated.reporting, []);
+      assert.deepEqual(await execute('SELECT * FROM account_access WHERE user_id=?', created.id), grantsBefore);
     }
     const userSession = { headers: { Cookie: user } };
     const bootstrap = new URL('/api/bootstrap', base);

@@ -10,9 +10,61 @@ import type { AsyncDatabase, AsyncQueryConnection } from './asyncDatabase';
 import { accountChangeAudit, emailChangeStatements, notifyPreviousEmail } from './accountIdentity';
 import type { IEmailTransport } from './email';
 import { processorTaskLabels } from '../../shared/utils/processorHandoff';
+import type { EmployeeOrganization, EmployeeOrganizationUpdate } from '../../shared/types/organization';
 
 const companies = ['PEW', 'ICCL', 'FSG'];
 const forms = ['Administrative & Payment Request', 'IT Request', 'Cash Voucher', 'Expense Claim', 'R&D Initiative', 'Admin Work Request'];
+const employeeDepartments = 'SELECT department_id AS departmentId, position FROM organization_memberships WHERE employee_id=?';
+const employeeManager = 'SELECT manager_id AS managerId FROM organization_reporting WHERE employee_id=?';
+const unsetManager = 'DELETE FROM organization_reporting WHERE employee_id=?';
+const setManager = `WITH RECURSIVE ancestors(id) AS (
+  SELECT ? UNION SELECT manager_id FROM organization_reporting JOIN ancestors ON employee_id=ancestors.id
+)
+INSERT INTO organization_reporting SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id=?)
+ON CONFLICT(employee_id) DO UPDATE SET manager_id=excluded.manager_id`;
+
+function parseEmployeeOrganization(value: unknown): EmployeeOrganizationUpdate {
+  fields(value, ['previous', 'next']);
+  const read = (snapshot: unknown): EmployeeOrganization => {
+    fields(snapshot, ['departments', 'managerId']);
+    const { departments, managerId } = snapshot as EmployeeOrganization;
+    if (!Array.isArray(departments)) throw new RequestError(400, 'Choose valid departments.');
+    const choices = departments.map(item => {
+      fields(item, ['departmentId', 'position']);
+      if (item.position !== 'employee' && item.position !== 'manager') throw new RequestError(400, 'Choose a valid position.');
+      return { departmentId: text(item.departmentId, 150), position: item.position };
+    });
+    if (new Set(choices.map(item => item.departmentId)).size !== choices.length) throw new RequestError(400, 'Choose each department once.');
+    return { departments: choices, managerId: managerId === null ? null : text(managerId, 150) };
+  };
+  const { previous, next } = value as EmployeeOrganizationUpdate;
+  return { previous: read(previous), next: read(next) };
+}
+
+function employeeOrganizationStatements(id: string, change: EmployeeOrganizationUpdate, memberships: { departmentId: unknown; position: unknown }[], manager: unknown) {
+  const { previous, next } = change;
+  const current = new Map(memberships.map(row => [row.departmentId, row.position]));
+  if ((manager ?? null) !== previous.managerId || current.size !== previous.departments.length ||
+    previous.departments.some(item => current.get(item.departmentId) !== item.position)) {
+    throw new RequestError(409, 'Department or reporting assignments changed. Reopen Manage access to review the latest assignments.', 'ORGANIZATION_ASSIGNMENT');
+  }
+  const statements: { sql: string; args: string[]; error?: string }[] = [];
+  const nextIds = new Set(next.departments.map(item => item.departmentId));
+  for (const { departmentId } of previous.departments) {
+    if (!nextIds.has(departmentId)) statements.push({ sql: 'DELETE FROM organization_memberships WHERE employee_id=? AND department_id=?', args: [id, departmentId] });
+  }
+  for (const { departmentId, position } of next.departments) {
+    if (current.get(departmentId) === position) continue;
+    statements.push({ sql: `INSERT INTO organization_memberships (department_id, employee_id, position)
+      SELECT id, ?, ? FROM organization_departments WHERE id=?
+      ON CONFLICT(department_id, employee_id) DO UPDATE SET position=excluded.position`,
+    args: [id, position, departmentId], error: 'A selected department is no longer available.' });
+  }
+  if (next.managerId !== previous.managerId) statements.push(next.managerId === null
+    ? { sql: unsetManager, args: [id] }
+    : { sql: setManager, args: [next.managerId, id, next.managerId, id], error: 'The reporting manager would create a reporting cycle.' });
+  return statements;
+}
 
 export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: string, now: () => number, transport?: IEmailTransport) {
   const router = Router();
@@ -28,7 +80,7 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
         query('SELECT id, company_id AS companyId, name, head_id AS headId FROM organization_departments ORDER BY company_id, name'),
         query('SELECT company_id AS companyId, manager_id AS managerId FROM organization_company_managers'),
         query('SELECT employee_id AS employeeId, manager_id AS managerId FROM organization_reporting'),
-        query('SELECT department_id AS departmentId, employee_id AS employeeId FROM organization_memberships'),
+        query('SELECT department_id AS departmentId, employee_id AS employeeId, position FROM organization_memberships'),
       ]);
       res.json({ departments, companyManagers, reporting, memberships });
     } catch (error) { next(error); }
@@ -72,16 +124,12 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
           fields(input, ['employeeId', 'managerId']);
           const employee = id(input.employeeId);
           if (input.managerId === null) {
-            sql = 'DELETE FROM organization_reporting WHERE employee_id=?';
+            sql = unsetManager;
             args = [employee];
             break;
           }
           const manager = id(input.managerId);
-          sql = `WITH RECURSIVE ancestors(id) AS (
-              SELECT ? UNION SELECT manager_id FROM organization_reporting JOIN ancestors ON employee_id=ancestors.id
-            )
-            INSERT INTO organization_reporting SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id=?)
-            ON CONFLICT(employee_id) DO UPDATE SET manager_id=excluded.manager_id`;
+          sql = setManager;
           args = [manager, employee, manager, employee];
           requiresChange = true;
           break;
@@ -89,7 +137,7 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
         case 'membership':
           fields(input, ['departmentId', 'employeeId', 'assigned']);
           if (typeof input.assigned !== 'boolean') throw new RequestError(400, 'Choose whether to assign the employee.');
-          sql = input.assigned ? 'INSERT OR IGNORE INTO organization_memberships VALUES (?, ?)'
+          sql = input.assigned ? 'INSERT OR IGNORE INTO organization_memberships (department_id, employee_id) VALUES (?, ?)'
             : 'DELETE FROM organization_memberships WHERE department_id=? AND employee_id=?';
           args = [id(input.departmentId), id(input.employeeId)];
           break;
@@ -317,12 +365,14 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
   });
   router.put('/admin/accounts/:id/grants', async (req, res, next) => {
     try {
-      fields(req.body, ['companyIds', 'formsByCompany', 'routeRights', 'jobTitle']);
+      fields(req.body, ['companyIds', 'formsByCompany', 'routeRights', 'jobTitle', 'organization']);
       const { companyIds, formsByCompany, routeRights } = req.body;
+      const organization = req.body.organization === undefined ? undefined : parseEmployeeOrganization(req.body.organization);
       const title = req.body.jobTitle === undefined ? undefined : text(req.body.jobTitle, 150, false).trim();
-      if (!Array.isArray(companyIds) || companyIds.some(id => !companies.includes(id)) || new Set(companyIds).size !== companyIds.length ||
-        !formsByCompany || typeof formsByCompany !== 'object' || Array.isArray(formsByCompany)) throw new RequestError(400, 'Invalid grants.');
-      for (const [company, allowed] of Object.entries(formsByCompany)) {
+      const organizationOnly = organization && companyIds === undefined && formsByCompany === undefined && routeRights === undefined && title === undefined;
+      if (!organizationOnly && (!Array.isArray(companyIds) || companyIds.some(id => !companies.includes(id)) || new Set(companyIds).size !== companyIds.length ||
+        !formsByCompany || typeof formsByCompany !== 'object' || Array.isArray(formsByCompany))) throw new RequestError(400, 'Invalid grants.');
+      for (const [company, allowed] of Object.entries(formsByCompany ?? {})) {
         if (!companyIds.includes(company) || !Array.isArray(allowed) || allowed.some(form => !forms.includes(form)) || new Set(allowed).size !== allowed.length) throw new RequestError(400, 'Invalid grants.');
       }
       if (routeRights !== undefined) {
@@ -380,25 +430,54 @@ export function accountAdminRoutes(db: DatabaseSync | AsyncDatabase, origin: str
         return { grants: [id, JSON.stringify(companyIds), JSON.stringify(nextForms)],
           rights: [Number(title !== undefined), title || null, Number(rights !== undefined), rights === undefined ? null : JSON.stringify(rights), id] };
       };
+      const activeManager = 'SELECT id FROM account_profiles WHERE id=? AND COALESCE(is_disabled,0)=0';
+      const rejectUnavailableManager = () => { throw new RequestError(400, 'Choose an active reporting manager.', 'ORGANIZATION_ASSIGNMENT'); };
+      const validateOrganizationWrite = (changes: number | bigint, error?: string) => {
+        if (!changes && error) throw new RequestError(409, error, 'ORGANIZATION_ASSIGNMENT');
+      };
       if ('prepare' in db) transaction(db, () => {
         if (!res.locals.requireCurrentUser().isSuperAdmin) throw new RequestError(403, 'Administrator required.');
         const target = db.prepare(lookup).get(req.params.id);
         if (!target) throw new RequestError(404, 'Account not found.');
-        const values = args(target);
-        db.prepare(setGrants).run(...values.grants);
-        db.prepare(rightsSql).run(...values.rights);
-        const notification = accessReadyArgs(target);
-        if (notification) db.prepare(queueAccessReady).run(...notification);
+        if (target.is_disabled === 1) throw new RequestError(409, 'Account cannot receive grants.');
+        if (organization) {
+          const managerId = organization.next.managerId;
+          if (managerId && managerId !== organization.previous.managerId && !db.prepare(activeManager).get(managerId)) rejectUnavailableManager();
+          const memberships = db.prepare(employeeDepartments).all(req.params.id) as { departmentId: string; position: string }[];
+          const manager = db.prepare(employeeManager).get(req.params.id)?.managerId;
+          for (const statement of employeeOrganizationStatements(String(target.id), organization, memberships, manager)) {
+            validateOrganizationWrite(db.prepare(statement.sql).run(...statement.args).changes, statement.error);
+          }
+        }
+        if (!organizationOnly) {
+          const values = args(target);
+          db.prepare(setGrants).run(...values.grants);
+          db.prepare(rightsSql).run(...values.rights);
+          const notification = accessReadyArgs(target);
+          if (notification) db.prepare(queueAccessReady).run(...notification);
+        }
       });
       else await db.transaction(async tx => {
         if (!(await res.locals.requireCurrentUserAsync(tx)).isSuperAdmin) throw new RequestError(403, 'Administrator required.');
         const target = (await tx.execute(lookup, [req.params.id])).rows[0];
         if (!target) throw new RequestError(404, 'Account not found.');
-        const values = args(target);
-        await tx.execute(setGrants, values.grants);
-        await tx.execute(rightsSql, values.rights);
-        const notification = accessReadyArgs(target);
-        if (notification) await tx.execute(queueAccessReady, notification);
+        if (target.is_disabled === 1) throw new RequestError(409, 'Account cannot receive grants.');
+        if (organization) {
+          const managerId = organization.next.managerId;
+          if (managerId && managerId !== organization.previous.managerId && !(await tx.execute(activeManager, [managerId])).rows.length) rejectUnavailableManager();
+          const memberships = (await tx.execute(employeeDepartments, [req.params.id])).rows as unknown as { departmentId: string; position: string }[];
+          const manager = (await tx.execute(employeeManager, [req.params.id])).rows[0]?.managerId;
+          for (const statement of employeeOrganizationStatements(String(target.id), organization, memberships, manager)) {
+            validateOrganizationWrite((await tx.execute(statement.sql, statement.args)).rowsAffected, statement.error);
+          }
+        }
+        if (!organizationOnly) {
+          const values = args(target);
+          await tx.execute(setGrants, values.grants);
+          await tx.execute(rightsSql, values.rights);
+          const notification = accessReadyArgs(target);
+          if (notification) await tx.execute(queueAccessReady, notification);
+        }
       });
       res.status(204).end();
     } catch (error) { next(error); }

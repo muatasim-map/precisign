@@ -300,7 +300,7 @@ export async function createApp(db: DatabaseSync | AsyncDatabase, config: Server
     }
     const message = requestErrorMessages[status];
     const processorError = error.status === 400 || error.status === 409;
-    const expose = (processorError && ['PROCESSOR_SETUP', 'PROCESSOR_SELECTION', 'PROCESSOR_REASSIGNMENT'].includes(error.code ?? '')) || (error.status === 400 && error.code === 'PASSWORD_POLICY');
+    const expose = (processorError && ['PROCESSOR_SETUP', 'PROCESSOR_SELECTION', 'PROCESSOR_REASSIGNMENT', 'ORGANIZATION_ASSIGNMENT'].includes(error.code ?? '')) || (error.status === 400 && error.code === 'PASSWORD_POLICY');
     const payload: { error: string; code?: string } = { error: (expose ? error.message : message) ?? 'Could not complete request.' };
     if (typeof error.code === 'string') {
       payload.code = error.code;

@@ -1,4 +1,4 @@
-import type { EditableStaffRole, StaffRole, AccountDirectoryEntry, AccountRouteAccessUpdate, IAccountAdministrationRepository } from './repository';
+import type { EditableStaffRole, StaffRole, AccountDirectoryEntry, AccountGrantsUpdate, IAccountAdministrationRepository } from './repository';
 import type { AdminWorkDraft, Company, CompanyId, RequestRecord, UserProfile, ViewingScope, WorkflowConfig } from '../types/index';
 import { ApiError } from './apiTypes';
 import type { ApprovalInput, BootstrapData, DraftState, OverrideInput, ReasonInput, RequestActions, ResubmitInput, SubmitInput, VersionedRequest } from './apiTypes';
@@ -83,8 +83,11 @@ export class ApiPreciSignRepository implements IAccountAdministrationRepository,
   async updateAccount(id: string, update: { name?: string; email?: string; isDisabled?: boolean; role?: EditableStaffRole }) {
     await this.call(`/admin/accounts/${encodeURIComponent(id)}`, 'PATCH', update);
   }
-  async updateGrants(id: string, companyIds: CompanyId[], formsByCompany: Partial<Record<CompanyId, string[]>>, access?: AccountRouteAccessUpdate) {
+  async updateGrants(id: string, companyIds: CompanyId[], formsByCompany: Partial<Record<CompanyId, string[]>>, access?: AccountGrantsUpdate) {
     await this.call(`/admin/accounts/${encodeURIComponent(id)}/grants`, 'PUT', { companyIds, formsByCompany, ...access });
+  }
+  async updateEmployeeOrganization(id: string, organization: NonNullable<AccountGrantsUpdate['organization']>) {
+    await this.call(`/admin/accounts/${encodeURIComponent(id)}/grants`, 'PUT', { organization });
   }
   async createResetLink(id: string): Promise<string> {
     const result: any = await this.call(`/admin/accounts/${encodeURIComponent(id)}/reset-link`, 'POST');
